@@ -1,0 +1,290 @@
+import SwiftUI
+import AppKit
+import ImageIO
+
+/// 右侧面板显示什么：当前工具的参数、历史记录、还是照片信息
+enum SidePane: String { case tools, history, info }
+
+/// 图库 = 用户添加的若干个磁盘文件夹。应用不导入、不复制照片，只是浏览这些文件夹。
+extension AppModel {
+    // 文件夹 URL 统一带结尾斜杠、照片 URL 统一不带，这样 URL 才能直接当字典键和做相等比较
+    static func dir(_ u: URL) -> URL { URL(fileURLWithPath: u.standardizedFileURL.path, isDirectory: true) }
+    static func file(_ u: URL) -> URL { URL(fileURLWithPath: u.standardizedFileURL.path, isDirectory: false) }
+
+    static func isDirectory(_ u: URL) -> Bool {
+        var d: ObjCBool = false
+        return FileManager.default.fileExists(atPath: u.path, isDirectory: &d) && d.boolValue
+    }
+
+    static func savedRoots() -> [URL] {
+        (AppModel.defaults.stringArray(forKey: "library.roots") ?? [])
+            .map { dir(URL(fileURLWithPath: $0)) }
+            .filter { isDirectory($0) }
+    }
+
+    static func savedThumbSize() -> Double {
+        let v = defaults.double(forKey: "library.thumbSize")
+        return v >= 110 ? min(v, 320) : 180
+    }
+
+    private static func byName(_ a: URL, _ b: URL) -> Bool {
+        a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
+    }
+
+    // MARK: - 文件夹
+
+    func restoreLibrary() {
+        if let p = AppModel.defaults.string(forKey: "library.current") {
+            let u = AppModel.dir(URL(fileURLWithPath: p))
+            if AppModel.isDirectory(u), root(of: u) != nil { openFolder(u) }
+        }
+        if currentFolder == nil, let r = roots.first { openFolder(r) }
+    }
+
+    /// 这个文件夹属于图库里的哪个根文件夹
+    func root(of folder: URL) -> URL? {
+        roots.first { folder.path == $0.path || folder.path.hasPrefix($0.path + "/") }
+    }
+
+    func addFolderPanel() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = true
+        p.message = "选择要加入图库的文件夹"; p.prompt = "添加"
+        guard p.runModal() == .OK else { return }
+        for u in p.urls { addRoot(u) }
+        if let u = p.urls.last { openFolder(u) }
+    }
+
+    func addRoot(_ url: URL) {
+        let u = AppModel.dir(url)
+        guard AppModel.isDirectory(u) else { return }
+        if root(of: u) != nil { reveal(u); return }
+        var r = roots.filter { !$0.path.hasPrefix(u.path + "/") }   // 新根若包含旧根，旧根并入
+        r.append(u)
+        roots = r.sorted(by: AppModel.byName)
+        expanded.insert(u)
+    }
+
+    func removeRoot(_ url: URL) {
+        if let f = currentFolder, f.path == url.path || f.path.hasPrefix(url.path + "/") {
+            closePhoto()
+            currentFolder = nil
+            items = []
+            thumbnails = [:]
+            AppModel.defaults.removeObject(forKey: "library.current")
+        }
+        roots.removeAll { $0 == url }
+    }
+
+    /// 展开到某个文件夹的所有上级，让它在树里可见
+    func reveal(_ folder: URL) {
+        guard let r = root(of: folder) else { return }
+        var u = folder
+        while u.path != r.path, u.path.count > 1 {
+            u = AppModel.dir(u.deletingLastPathComponent())
+            expanded.insert(u)
+        }
+    }
+
+    func openFolder(_ url: URL) {
+        let u = AppModel.dir(url)
+        if let c = currentURL, AppModel.dir(c.deletingLastPathComponent()) != u { closePhoto() } else { persist() }
+        currentFolder = u
+        AppModel.defaults.set(u.path, forKey: "library.current")
+        items = photos(in: u)
+        let keep = Set(items)
+        thumbnails = thumbnails.filter { keep.contains($0.key) }
+        countCache[u] = items.count
+        reveal(u)
+        browsing = true
+    }
+
+    func closePhoto() {
+        persist()
+        docToken += 1
+        source = nil
+        currentURL = nil
+        scopes = nil
+        history = []
+        historyIndex = 0
+        selectedMask = nil
+        selectedSpot = nil
+        redraw()
+    }
+
+    /// 在图库网格和编辑界面之间切换
+    func toggleLibrary() {
+        if browsing {
+            if source != nil { browsing = false; focusCanvas() }
+        } else {
+            persist()
+            browsing = true
+        }
+    }
+
+    func focusCanvas() {
+        DispatchQueue.main.async { [weak self] in
+            guard let c = self?.canvas else { return }
+            c.window?.makeFirstResponder(c)
+        }
+    }
+
+    func photos(in folder: URL) -> [URL] {
+        let kids = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return kids.filter { PhotoSource.isSupported($0) }.map(AppModel.file).sorted(by: AppModel.byName)
+    }
+
+    /// 子文件夹列表（带缓存）。读取 libraryVersion 是为了让界面在"刷新"后重新求值。
+    func subfolders(of folder: URL) -> [URL] {
+        _ = libraryVersion
+        if let c = kidsCache[folder] { return c }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        let kids = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        let dirs = kids.filter {
+            let v = try? $0.resourceValues(forKeys: Set(keys))
+            return v?.isDirectory == true && v?.isPackage != true      // 跳过 .app、.photoslibrary 这类"包"
+        }.map(AppModel.dir).sorted(by: AppModel.byName)
+        kidsCache[folder] = dirs
+        return dirs
+    }
+
+    func photoCount(of folder: URL) -> Int {
+        _ = libraryVersion
+        if let c = countCache[folder] { return c }
+        let n = photos(in: folder).count
+        countCache[folder] = n
+        return n
+    }
+
+    func refreshLibrary() {
+        kidsCache = [:]
+        countCache = [:]
+        libraryVersion += 1
+        if let f = currentFolder {
+            if AppModel.isDirectory(f) { items = photos(in: f) } else { removeMissingFolder(f) }
+        }
+        roots = roots.filter { AppModel.isDirectory($0) }
+    }
+
+    private func removeMissingFolder(_ f: URL) {
+        closePhoto(); currentFolder = nil; items = []
+    }
+
+    func createSubfolder(named name: String, in parent: URL) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
+        guard !n.isEmpty else { return }
+        do {
+            try FileManager.default.createDirectory(at: parent.appendingPathComponent(n, isDirectory: true), withIntermediateDirectories: false)
+            expanded.insert(parent)
+            refreshLibrary()
+        } catch {
+            flash("无法新建文件夹：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - 照片文件操作
+
+    /// 把当前文件夹里的照片移到另一个文件夹，编辑记录跟着照片走
+    func move(_ urls: [URL], to folder: URL) {
+        let dest = AppModel.dir(folder)
+        var moved = 0
+        var problem: String?
+        for raw in urls {
+            let u = AppModel.file(raw)
+            guard items.contains(u), AppModel.dir(u.deletingLastPathComponent()) != dest else { continue }
+            let target = AppModel.file(dest.appendingPathComponent(u.lastPathComponent))
+            if FileManager.default.fileExists(atPath: target.path) {
+                problem = "「\(dest.lastPathComponent)」里已有同名文件 \(u.lastPathComponent)"
+                continue
+            }
+            if u == currentURL { closePhoto() }
+            let edits = EditStore.load(u)
+            do {
+                try FileManager.default.moveItem(at: u, to: target)
+                if let e = edits { EditStore.save(target, e); EditStore.remove(u) }
+                items.removeAll { $0 == u }
+                thumbnails[u] = nil
+                moved += 1
+            } catch {
+                problem = "移动失败：\(error.localizedDescription)"
+            }
+        }
+        if moved > 0 { countCache = [:]; libraryVersion += 1 }
+        if let problem { flash(problem) } else if moved > 0 { flash("已把 \(moved) 张照片移到「\(dest.lastPathComponent)」") }
+    }
+
+    func movePanel(_ url: URL) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.directoryURL = currentFolder
+        p.message = "把 \(url.lastPathComponent) 移动到…"; p.prompt = "移动"
+        if p.runModal() == .OK, let d = p.url { move([url], to: d) }
+    }
+
+    func trash(_ url: URL) {
+        let wasCurrent = url == currentURL
+        let index = items.firstIndex(of: url)
+        if wasCurrent { persist() }
+        do { try FileManager.default.trashItem(at: url, resultingItemURL: nil) } catch {
+            flash("无法移到废纸篓：\(error.localizedDescription)")
+            return
+        }
+        items.removeAll { $0 == url }
+        thumbnails[url] = nil
+        countCache = [:]
+        libraryVersion += 1
+        if wasCurrent {
+            let stay = !browsing
+            currentURL = nil
+            closePhoto()
+            if stay, let i = index, !items.isEmpty { select(items[min(i, items.count - 1)]) } else { browsing = true }
+        }
+        flash("已移到废纸篓")
+    }
+
+    // MARK: - 缩略图
+
+    /// 按需加载缩略图：格子滚动到屏幕上才调用。改过的照片显示改后的样子。
+    func loadThumbnail(_ url: URL) {
+        guard thumbnails[url] == nil, !thumbPending.contains(url) else { return }
+        thumbPending.insert(url)
+        let finish: (NSImage?) -> Void = { img in
+            DispatchQueue.main.async {
+                self.thumbPending.remove(url)
+                if let img, self.items.contains(url) { self.thumbnails[url] = img }
+            }
+        }
+        if let p = EditStore.load(url) {
+            renderQueue.addOperation {
+                let img = PhotoSource(url: url).flatMap { AppModel.renderThumb($0, p) }
+                finish(img ?? AppModel.plainThumb(url))
+            }
+        } else {
+            thumbQueue.addOperation { finish(AppModel.plainThumb(url)) }
+        }
+    }
+
+    func refreshThumb(_ url: URL, _ src: PhotoSource, _ p: EditParameters) {
+        renderQueue.addOperation {
+            guard let img = AppModel.renderThumb(src, p) else { return }
+            DispatchQueue.main.async { if self.items.contains(url) { self.thumbnails[url] = img } }
+        }
+    }
+
+    static func plainThumb(_ url: URL) -> NSImage? {
+        guard let s = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(s, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 480] as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    static func renderThumb(_ src: PhotoSource, _ params: EditParameters) -> NSImage? {
+        var p = params
+        if !src.isRAW { p.raw = src.defaultParams.raw }
+        let out = Renderer.shared.render(src, p, quality: .thumb)
+        guard let cg = Renderer.shared.cgImage(out, maxEdge: 480) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+}

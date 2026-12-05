@@ -1,0 +1,6 @@
+.build/
+build/
+.swiftpm/
+.DS_Store
+# 本地测试用的示例照片，不随仓库分发
+Samples/

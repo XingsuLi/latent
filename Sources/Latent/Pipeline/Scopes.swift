@@ -1,0 +1,198 @@
+import Foundation
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import CoreGraphics
+import ImageIO
+
+/// 直方图与波形图数据。把成品缩到很小再读回 CPU 统计，所以代价很低。
+struct ScopeData {
+    var red = [Float](repeating: 0, count: 256)
+    var green = [Float](repeating: 0, count: 256)
+    var blue = [Float](repeating: 0, count: 256)
+    var luma = [Float](repeating: 0, count: 256)
+    var waveform: CGImage?
+    var clipHi = 0.0   // 溢出像素占比
+    var clipLo = 0.0
+}
+
+enum Scopes {
+    static func compute(_ out: RenderOutput) -> ScopeData? {
+        let r = Renderer.shared
+        let e = out.image.extent
+        guard e.width > 1, e.height > 1 else { return nil }
+        let s = min(1, 256 / max(e.width, e.height))
+        let w = max(2, Int(e.width * s)), h = max(2, Int(e.height * s))
+        let img = out.image.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        r.context.render(img, toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                         format: .RGBA8, colorSpace: r.sRGB)
+
+        var d = ScopeData()
+        let wh = 128
+        var wave = [Float](repeating: 0, count: w * wh * 3)
+        var hi = 0, lo = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let R = Int(px[i]), G = Int(px[i + 1]), B = Int(px[i + 2])
+                d.red[R] += 1; d.green[G] += 1; d.blue[B] += 1
+                d.luma[min(255, (R * 54 + G * 183 + B * 19) >> 8)] += 1
+                if R >= 254 || G >= 254 || B >= 254 { hi += 1 }
+                if R <= 1 && G <= 1 && B <= 1 { lo += 1 }
+                wave[((wh - 1 - R / 2) * w + x) * 3] += 1
+                wave[((wh - 1 - G / 2) * w + x) * 3 + 1] += 1
+                wave[((wh - 1 - B / 2) * w + x) * 3 + 2] += 1
+            }
+        }
+        // 归一化时忽略两端的尖峰，否则一小片纯黑/纯白会把整条曲线压扁
+        let peak = max((1..<255).map { max(d.red[$0], d.green[$0], d.blue[$0]) }.max() ?? 1, 1)
+        for i in 0..<256 {
+            d.red[i] = min(d.red[i] / peak, 1); d.green[i] = min(d.green[i] / peak, 1)
+            d.blue[i] = min(d.blue[i] / peak, 1); d.luma[i] = min(d.luma[i] / peak, 1)
+        }
+        d.clipHi = Double(hi) / Double(w * h)
+        d.clipLo = Double(lo) / Double(w * h)
+
+        var bytes = [UInt8](repeating: 255, count: w * wh * 4)
+        let gain = 255.0 / Float(max(h / 8, 1))
+        for i in 0..<(w * wh) {
+            bytes[i * 4] = UInt8(min(255, 20 + wave[i * 3] * gain))
+            bytes[i * 4 + 1] = UInt8(min(255, 20 + wave[i * 3 + 1] * gain))
+            bytes[i * 4 + 2] = UInt8(min(255, 20 + wave[i * 3 + 2] * gain))
+        }
+        if let provider = CGDataProvider(data: Data(bytes) as CFData) {
+            d.waveform = CGImage(width: w, height: wh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
+        return d
+    }
+}
+
+// MARK: 导出
+
+enum ExportFormat: String, CaseIterable, Identifiable {
+    case jpeg, png, tiff, heic
+    var id: String { rawValue }
+    var title: String { rawValue.uppercased() }
+    var ext: String { self == .jpeg ? "jpg" : rawValue }
+    var supportsQuality: Bool { self == .jpeg || self == .heic }
+    var supports16Bit: Bool { self == .png || self == .tiff }
+}
+
+enum ExportColorSpace: String, CaseIterable, Identifiable {
+    case sRGB, displayP3, adobeRGB
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .sRGB: return "sRGB"
+        case .displayP3: return "Display P3"
+        case .adobeRGB: return "Adobe RGB"
+        }
+    }
+    var cg: CGColorSpace {
+        switch self {
+        case .sRGB: return CGColorSpace(name: CGColorSpace.sRGB)!
+        case .displayP3: return CGColorSpace(name: CGColorSpace.displayP3)!
+        case .adobeRGB: return CGColorSpace(name: CGColorSpace.adobeRGB1998)!
+        }
+    }
+}
+
+struct ExportSettings {
+    var format = ExportFormat.jpeg
+    var quality = 0.92
+    var resize = false
+    var longEdge = 2048.0
+    var colorSpace = ExportColorSpace.sRGB
+    var sixteenBit = false
+    var keepMetadata = true
+    var suffix = "-edited"
+}
+
+enum ExportError: LocalizedError {
+    case renderFailed
+    var errorDescription: String? { "渲染失败" }
+}
+
+enum Exporter {
+    static func export(_ src: PhotoSource, _ params: EditParameters, _ s: ExportSettings, to url: URL) throws {
+        let r = Renderer.shared
+        let out = r.render(src, params, quality: .full)
+        var img = out.image
+        var ext = img.extent
+        let long = max(ext.width, ext.height)
+        if s.resize, s.longEdge >= 16, CGFloat(s.longEdge) < long {
+            let f = CIFilter.lanczosScaleTransform()
+            f.inputImage = img.clampedToExtent()
+            f.scale = Float(CGFloat(s.longEdge) / long)
+            f.aspectRatio = 1
+            ext = CGRect(x: 0, y: 0, width: (ext.width * CGFloat(f.scale)).rounded(), height: (ext.height * CGFloat(f.scale)).rounded())
+            img = (f.outputImage ?? img).cropped(to: ext)
+        }
+        // 透视/旋转留下的空白用黑色填充
+        img = img.composited(over: CIImage(color: .black).cropped(to: ext)).cropped(to: ext)
+
+        if s.keepMetadata {
+            var props: [String: Any] = [:]
+            for key in [kCGImagePropertyExifDictionary, kCGImagePropertyTIFFDictionary, kCGImagePropertyGPSDictionary,
+                        kCGImagePropertyIPTCDictionary, kCGImagePropertyExifAuxDictionary] {
+                if let v = src.metadata[key as String] { props[key as String] = v }
+            }
+            if var tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+                tiff[kCGImagePropertyTIFFOrientation as String] = 1
+                tiff[kCGImagePropertyTIFFSoftware as String] = "Latent"
+                props[kCGImagePropertyTIFFDictionary as String] = tiff
+            }
+            if var exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+                exif[kCGImagePropertyExifPixelXDimension as String] = Int(ext.width)
+                exif[kCGImagePropertyExifPixelYDimension as String] = Int(ext.height)
+                props[kCGImagePropertyExifDictionary as String] = exif
+            }
+            props[kCGImagePropertyOrientation as String] = 1
+            img = img.settingProperties(props)
+        }
+
+        let cs = s.colorSpace.cg
+        let q: [CIImageRepresentationOption: Any] = [
+            CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): s.quality
+        ]
+        let deep: CIFormat = s.sixteenBit ? .RGBA16 : .RGBA8
+        switch s.format {
+        case .jpeg: try r.context.writeJPEGRepresentation(of: img, to: url, colorSpace: cs, options: q)
+        case .png: try r.context.writePNGRepresentation(of: img, to: url, format: deep, colorSpace: cs, options: [:])
+        case .tiff: try r.context.writeTIFFRepresentation(of: img, to: url, format: deep, colorSpace: cs, options: [:])
+        case .heic: try r.context.writeHEIFRepresentation(of: img, to: url, format: .RGBA8, colorSpace: cs, options: q)
+        }
+    }
+}
+
+/// 每张照片的编辑参数存成一个 JSON 旁注文件，放在 Application Support 里，不碰用户的照片文件夹
+enum EditStore {
+    static let dir: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(AppModel.testing ? "Latent-Test" : "Latent", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base.appendingPathComponent("Edits"), withIntermediateDirectories: true)
+        return base
+    }()
+
+    private static func file(for url: URL) -> URL {
+        var h: UInt64 = 14695981039346656037   // FNV-1a
+        for b in url.standardizedFileURL.path.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return dir.appendingPathComponent("Edits/\(String(h, radix: 16)).json")
+    }
+
+    static func load(_ url: URL) -> EditParameters? {
+        guard let d = try? Data(contentsOf: file(for: url)) else { return nil }
+        return try? JSONDecoder().decode(EditParameters.self, from: d)
+    }
+
+    static func save(_ url: URL, _ p: EditParameters) {
+        if let d = try? JSONEncoder().encode(p) { try? d.write(to: file(for: url), options: .atomic) }
+    }
+
+    static func remove(_ url: URL) { try? FileManager.default.removeItem(at: file(for: url)) }
+
+    static func has(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: file(for: url).path) }
+}

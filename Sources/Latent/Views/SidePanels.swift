@@ -1,0 +1,218 @@
+import SwiftUI
+import AppKit
+import ImageIO
+
+// MARK: 右侧面板里的"历史"与"信息"
+
+struct PaneHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        HStack { Text(title).font(.system(size: 12, weight: .semibold)); Spacer() }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+struct HistoryPanel: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PaneHeader("历史记录")
+            list
+        }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(model.history.enumerated()), id: \.element.id) { i, h in
+                        HStack {
+                            Text(h.label).font(.system(size: 11)).lineLimit(1)
+                                .foregroundStyle(i <= model.historyIndex ? Color.primary : Color.secondary.opacity(0.6))
+                            Spacer()
+                            Text("\(i)").font(.system(size: 9).monospacedDigit()).foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(i == model.historyIndex ? Theme.accent.opacity(0.25) : .clear))
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.jump(to: i) }
+                        .id(h.id)
+                    }
+                }
+                .padding(8)
+            }
+            .onChange(of: model.history.count) { _, _ in
+                if let last = model.history.last { proxy.scrollTo(last.id, anchor: .bottom) }
+            }
+        }
+        .overlay { if model.history.isEmpty { Hint("打开照片后，每一步操作都会记录在这里。") } }
+    }
+}
+
+struct InfoPanel: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PaneHeader("照片信息")
+            rowsView
+        }
+    }
+
+    private var rowsView: some View {
+        ScrollView {
+            if let src = model.source {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(rows(src), id: \.0) { k, v in
+                        HStack(alignment: .top) {
+                            Text(k).font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                            Text(v).font(.system(size: 11)).textSelection(.enabled)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(12)
+            } else {
+                Hint("还没有打开照片。").padding(12)
+            }
+        }
+    }
+
+    private func rows(_ src: PhotoSource) -> [(String, String)] {
+        let m = src.metadata
+        let exif = m[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let tiff = m[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+        var r: [(String, String)] = [("文件", src.url.lastPathComponent), ("类型", src.isRAW ? "RAW" : src.url.pathExtension.uppercased())]
+        let w = Int(src.fullSize.width), h = Int(src.fullSize.height)
+        r.append(("尺寸", "\(w) × \(h)（\(String(format: "%.1f", Double(w * h) / 1e6)) MP）"))
+        if let n = (try? src.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+            r.append(("大小", ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)))
+        }
+        let cam = [tiff[kCGImagePropertyTIFFMake as String] as? String, tiff[kCGImagePropertyTIFFModel as String] as? String].compactMap { $0 }
+        if !cam.isEmpty { r.append(("相机", cam.joined(separator: " "))) }
+        if let l = exif[kCGImagePropertyExifLensModel as String] as? String { r.append(("镜头", l)) }
+        if let f = exif[kCGImagePropertyExifFocalLength as String] as? Double { r.append(("焦距", String(format: "%.0f mm", f))) }
+        if let a = exif[kCGImagePropertyExifFNumber as String] as? Double { r.append(("光圈", String(format: "f/%.1f", a))) }
+        if let t = exif[kCGImagePropertyExifExposureTime as String] as? Double, t > 0 {
+            r.append(("快门", t >= 0.4 ? String(format: "%.1f s", t) : "1/\(Int((1 / t).rounded())) s"))
+        }
+        if let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Any])?.first { r.append(("ISO", "\(iso)")) }
+        if let d = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String { r.append(("拍摄", d)) }
+        if let p = m[kCGImagePropertyProfileName as String] as? String { r.append(("色彩", p)) }
+        if let d = m[kCGImagePropertyDepth as String] as? Int { r.append(("位深", "\(d) 位")) }
+        return r
+    }
+}
+
+// MARK: 底部胶片条
+
+struct Filmstrip: View {
+    @Environment(AppModel.self) private var model
+    private let h: CGFloat = 54
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 5) {
+                    ForEach(model.items, id: \.self) { url in
+                        let selected = url == model.currentURL
+                        let thumb = model.thumbnails[url]
+                        // 宽度跟着照片比例走；特别宽或特别窄的限制一下，避免一张全景图占掉半条
+                        let aspect = thumb.map { min(max($0.size.width / max($0.size.height, 1), 0.55), 2.4) } ?? 1.5
+                        ZStack {
+                            Color.white.opacity(0.06)
+                            if let thumb { Image(nsImage: thumb).resizable().aspectRatio(contentMode: .fill) }
+                        }
+                        .frame(width: h * aspect, height: h)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(selected ? Theme.accent : .clear, lineWidth: 2))
+                        .opacity(selected ? 1 : 0.62)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.select(url) }
+                        .onAppear { model.loadThumbnail(url) }
+                        .help(url.lastPathComponent)
+                        .contextMenu { PhotoMenu(url: url) }
+                        .id(url)
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+            .onChange(of: model.currentURL) { _, u in
+                if let u { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(u, anchor: .center) } }
+            }
+            .onChange(of: model.browsing) { _, b in
+                if !b, let u = model.currentURL { proxy.scrollTo(u, anchor: .center) }
+            }
+        }
+        .frame(height: 70)
+        .background(Theme.rail)
+    }
+}
+
+// MARK: 导出
+
+struct ExportSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var s = ExportSettings()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("导出").font(.title3.weight(.semibold))
+            Form {
+                Picker("格式", selection: $s.format) { ForEach(ExportFormat.allCases) { Text($0.title).tag($0) } }
+                if s.format.supportsQuality {
+                    HStack {
+                        Slider(value: $s.quality, in: 0.3...1) { Text("质量") }
+                        Text("\(Int(s.quality * 100))").monospacedDigit().frame(width: 30)
+                    }
+                }
+                if s.format.supports16Bit { Toggle("16 位色深", isOn: $s.sixteenBit) }
+                Picker("色彩空间", selection: $s.colorSpace) { ForEach(ExportColorSpace.allCases) { Text($0.title).tag($0) } }
+                Toggle("限制长边尺寸", isOn: $s.resize)
+                if s.resize {
+                    HStack {
+                        TextField("长边", value: $s.longEdge, format: .number.grouping(.never)).frame(width: 90)
+                        Text("像素").foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("保留拍摄信息（EXIF / GPS）", isOn: $s.keepMetadata)
+                TextField("批量导出的文件名后缀", text: $s.suffix)
+            }
+            .formStyle(.columns)
+            if let g = model.geo {
+                let scale = s.resize ? min(1, s.longEdge / Double(max(g.outputSize.width, g.outputSize.height))) : 1
+                Hint("输出尺寸：\(Int(Double(g.outputSize.width) * scale)) × \(Int(Double(g.outputSize.height) * scale)) 像素")
+            }
+            HStack {
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("导出全部 \(model.items.count) 张…") { exportAll() }.disabled(model.items.count < 2)
+                Button("导出当前照片…") { exportOne() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 420)
+    }
+
+    private func exportOne() {
+        guard let u = model.currentURL else { return }
+        let p = NSSavePanel()
+        p.nameFieldStringValue = u.deletingPathExtension().lastPathComponent + s.suffix + "." + s.format.ext
+        p.canCreateDirectories = true
+        guard p.runModal() == .OK, let out = p.url else { return }
+        model.export(s, to: out)
+        dismiss()
+    }
+
+    private func exportAll() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.message = "选择导出文件夹"; p.prompt = "导出到这里"
+        guard p.runModal() == .OK, let dir = p.url else { return }
+        model.exportAll(s, toFolder: dir)
+        dismiss()
+    }
+}

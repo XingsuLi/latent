@@ -1,0 +1,498 @@
+import SwiftUI
+import Observation
+import AppKit
+import ImageIO
+
+enum Tool: String, CaseIterable, Identifiable {
+    case adjust, crop, mask, heal
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .adjust: return "调整"
+        case .crop: return "裁剪"
+        case .mask: return "蒙版"
+        case .heal: return "修复"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .adjust: return "slider.horizontal.3"
+        case .crop: return "crop.rotate"
+        case .mask: return "circle.lefthalf.filled"
+        case .heal: return "bandage"
+        }
+    }
+}
+
+struct HistoryEntry: Identifiable {
+    let id = UUID()
+    let label: String
+    let params: EditParameters
+}
+
+/// 画面坐标换算：归一化输出坐标 ↔ 视图坐标（点，左上角为原点）
+struct Viewport {
+    var pane: CGRect
+    var outSize: CGSize
+    var zoom: CGFloat      // 一个图像像素占多少个点
+    var center: CGPoint    // 视图中心对准的归一化输出坐标
+
+    func toView(_ n: CGPoint) -> CGPoint {
+        CGPoint(x: pane.midX + (n.x - center.x) * outSize.width * zoom,
+                y: pane.midY + (n.y - center.y) * outSize.height * zoom)
+    }
+    func toNorm(_ v: CGPoint) -> CGPoint {
+        CGPoint(x: center.x + (v.x - pane.midX) / (outSize.width * zoom),
+                y: center.y + (v.y - pane.midY) / (outSize.height * zoom))
+    }
+    var imageRect: CGRect {
+        let a = toView(.zero), b = toView(CGPoint(x: 1, y: 1))
+        return CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+    }
+}
+
+/// 视图坐标 ↔ 原图归一化坐标（经过几何变换矩阵及其逆矩阵）
+struct CanvasMap {
+    let vp: Viewport
+    let m: Mat3
+    let inv: Mat3
+    let srcSize: CGSize
+
+    func sourceToView(_ s: CGPoint) -> CGPoint {
+        let o = m.apply(CGPoint(x: s.x * srcSize.width, y: s.y * srcSize.height))
+        return vp.toView(CGPoint(x: o.x / vp.outSize.width, y: o.y / vp.outSize.height))
+    }
+    func viewToSource(_ v: CGPoint) -> CGPoint {
+        let n = vp.toNorm(v)
+        let s = inv.apply(CGPoint(x: n.x * vp.outSize.width, y: n.y * vp.outSize.height))
+        return CGPoint(x: s.x / srcSize.width, y: s.y / srcSize.height)
+    }
+    /// 原图中"以图宽为单位"的长度在屏幕上大约是多少点
+    func viewLength(_ widthUnits: Double) -> CGFloat { CGFloat(widthUnits) * srcSize.width * vp.zoom }
+}
+
+struct Pane {
+    var rect: CGRect      // 用于居中与缩放
+    var clip: CGRect      // 实际可见范围
+    var original: Bool
+}
+
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+    /// 设了 LATENT_TEST 环境变量时改用一套独立的偏好设置和编辑记录，自动化测试不会碰到真实图库
+    static let testing = ProcessInfo.processInfo.environment["LATENT_TEST"] != nil
+    static let defaults: UserDefaults = testing ? (UserDefaults(suiteName: "local.latent.photoeditor.test") ?? .standard) : .standard
+
+    // MARK: 图库（文件夹）
+    var roots: [URL] = AppModel.savedRoots() {
+        didSet { AppModel.defaults.set(roots.map(\.path), forKey: "library.roots") }
+    }
+    var currentFolder: URL?
+    var expanded: Set<URL> = []
+    var libraryVersion = 0
+    var browsing = true
+    var sidePane = SidePane.tools
+    var thumbSize: Double = AppModel.savedThumbSize() {
+        didSet { AppModel.defaults.set(thumbSize, forKey: "library.thumbSize") }
+    }
+    var newFolderParent: URL?
+
+    // MARK: 当前文件夹里的照片
+    var items: [URL] = []
+    var thumbnails: [URL: NSImage] = [:]
+    var currentURL: URL?
+
+    // MARK: 当前照片
+    var source: PhotoSource?
+    var params = EditParameters() { didSet { redraw(); scheduleScopes() } }
+    var history: [HistoryEntry] = []
+    var historyIndex = 0
+
+    // MARK: 视图状态
+    var tool = Tool.adjust {
+        didSet {
+            if (tool == .crop) != (oldValue == .crop) { zoom = nil; center = CGPoint(x: 0.5, y: 0.5) }
+            if sidePane != .tools { sidePane = .tools }
+            redraw()
+        }
+    }
+    var showOriginal = false { didSet { redraw() } }   // 按住照片（或按住 \ 键）时为 true
+    var preview = PreviewMode.normal { didSet { redraw() } }
+    var clipWarning = false { didSet { redraw() } }
+    var zoom: CGFloat? = nil { didSet { redraw() } }
+    var center = CGPoint(x: 0.5, y: 0.5) { didSet { redraw() } }
+    var viewSize = CGSize(width: 900, height: 600)
+    var backingScale: CGFloat = 2
+    var cursor: CGPoint?
+
+    // MARK: 工具状态
+    var selectedMask: UUID? { didSet { redraw() } }
+    var showMaskOverlay = true { didSet { redraw() } }
+    var brushSize = 0.05
+    var brushFeather = 0.6
+    var brushFlow = 0.6
+    var brushErase = false
+    var spotRadius = 0.015
+    var spotHeal = true
+    var selectedSpot: UUID?
+    var subjectBusy = false
+
+    // MARK: 面板数据
+    var scopes: ScopeData?
+    var clipboard: EditParameters?
+    var status: String?
+    var showExport = false
+    var exportProgress: Double?
+
+    @ObservationIgnored weak var canvas: NSView?
+    @ObservationIgnored private var scopeBusy = false
+    @ObservationIgnored private var scopePending = false
+    @ObservationIgnored var docToken = 0
+    @ObservationIgnored var kidsCache: [URL: [URL]] = [:]
+    @ObservationIgnored var countCache: [URL: Int] = [:]
+    @ObservationIgnored var thumbPending: Set<URL> = []
+    @ObservationIgnored var thumbDirty = false
+    @ObservationIgnored let thumbQueue: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .utility; return q
+    }()
+    @ObservationIgnored let renderQueue: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.qualityOfService = .utility; return q
+    }()
+
+    func redraw() { canvas?.needsDisplay = true }
+
+    // MARK: - 打开与切换
+
+    func openPanel() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowedContentTypes = [.image]
+        p.message = "选择照片或文件夹（支持 JPEG、PNG、TIFF、HEIC 与各家相机 RAW）"
+        if p.runModal() == .OK { open(urls: p.urls) }
+    }
+
+    /// 打开文件夹会把它加入图库；打开单张照片会把它所在的文件夹加入图库并直接进入编辑
+    func open(urls: [URL]) {
+        var firstFile: URL?, lastDir: URL?
+        for raw in urls {
+            if AppModel.isDirectory(raw) { addRoot(raw); lastDir = AppModel.dir(raw) }
+            else if PhotoSource.isSupported(raw), firstFile == nil { firstFile = AppModel.file(raw) }
+        }
+        if let f = firstFile {
+            let d = AppModel.dir(f.deletingLastPathComponent())
+            addRoot(d)
+            if currentFolder != d { openFolder(d) }
+            select(f)
+        } else if let d = lastDir {
+            openFolder(d)
+        } else if !urls.isEmpty {
+            flash("没有找到可以打开的图片")
+        }
+    }
+
+    func select(_ url: URL) {
+        if url == currentURL, source != nil { browsing = false; focusCanvas(); return }
+        persist()
+        guard let src = PhotoSource(url: url) else {
+            flash("无法打开 \(url.lastPathComponent)")
+            return
+        }
+        docToken += 1
+        source = src
+        currentURL = url
+        selectedMask = nil
+        selectedSpot = nil
+        zoom = nil
+        center = CGPoint(x: 0.5, y: 0.5)
+        scopes = nil
+        var p = EditStore.load(url) ?? src.defaultParams
+        if !src.isRAW { p.raw = src.defaultParams.raw }
+        params = p
+        history = [HistoryEntry(label: "打开", params: p)]
+        historyIndex = 0
+        if p.masks.contains(where: { $0.kind == .subject }) { detectSubject() }
+        browsing = false
+        focusCanvas()
+    }
+
+    func selectNeighbor(_ delta: Int) {
+        guard let u = currentURL, let i = items.firstIndex(of: u) else { return }
+        let j = i + delta
+        if items.indices.contains(j) { select(items[j]) }
+    }
+
+    func persist() {
+        guard let u = currentURL, let src = source else { return }
+        if params == src.defaultParams { EditStore.remove(u) } else { EditStore.save(u, params) }
+        if thumbDirty { thumbDirty = false; refreshThumb(u, src, params) }
+    }
+
+    func flash(_ text: String) {
+        status = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            if self?.status == text { self?.status = nil }
+        }
+    }
+
+    // MARK: - 历史记录
+
+    /// 一次交互（拖完一个滑块、画完一笔）结束时调用，把当前参数记入历史
+    func commit(_ label: String) {
+        guard source != nil, !history.isEmpty else { return }
+        if history[historyIndex].params == params { return }
+        history.removeSubrange((historyIndex + 1)...)
+        history.append(HistoryEntry(label: label, params: params))
+        if history.count > 200 { history.removeFirst(history.count - 200) }
+        historyIndex = history.count - 1
+        thumbDirty = true
+        persist()
+    }
+
+    var canUndo: Bool { historyIndex > 0 }
+    var canRedo: Bool { historyIndex < history.count - 1 }
+
+    func jump(to index: Int) {
+        guard history.indices.contains(index) else { return }
+        historyIndex = index
+        params = history[index].params
+        fixSelection()
+        thumbDirty = true
+        persist()
+    }
+    func undo() { if canUndo { jump(to: historyIndex - 1) } }
+    func redo() { if canRedo { jump(to: historyIndex + 1) } }
+
+    private func fixSelection() {
+        if let id = selectedMask, !params.masks.contains(where: { $0.id == id }) { selectedMask = nil }
+        if let id = selectedSpot, !params.spots.contains(where: { $0.id == id }) { selectedSpot = nil }
+    }
+
+    func resetAll() {
+        guard let src = source else { return }
+        params = src.defaultParams
+        fixSelection()
+        commit("全部重置")
+    }
+
+    func copyEdits() {
+        guard source != nil else { return }
+        clipboard = params
+        flash("已复制调整")
+    }
+
+    func pasteEdits() {
+        guard source != nil, let c = clipboard else { return }
+        params.adoptLook(from: c)
+        commit("粘贴调整")
+    }
+
+    func pasteEdits(to url: URL) {
+        guard let c = clipboard else { return }
+        if url == currentURL { pasteEdits(); return }
+        var p = EditStore.load(url) ?? EditParameters()
+        p.adoptLook(from: c)
+        EditStore.save(url, p)
+        flash("已粘贴到 \(url.lastPathComponent)")
+    }
+
+    // MARK: - 示波器
+
+    func scheduleScopes() {
+        guard let src = source else { return }
+        if scopeBusy { scopePending = true; return }
+        scopeBusy = true
+        let p = params
+        DispatchQueue.global(qos: .userInitiated).async {
+            let out = Renderer.shared.render(src, p, quality: .proxy)
+            let data = Scopes.compute(out)
+            DispatchQueue.main.async {
+                if self.source === src { self.scopes = data }
+                self.scopeBusy = false
+                if self.scopePending { self.scopePending = false; self.scheduleScopes() }
+            }
+        }
+    }
+
+    // MARK: - 几何与视口
+
+    var geo: ResolvedGeometry? { source.map { params.geometry.resolve($0.fullSize) } }
+
+    var outSize: CGSize {
+        guard let g = geo else { return CGSize(width: 1, height: 1) }
+        return tool == .crop ? g.displaySize : g.outputSize
+    }
+
+    func panes() -> [Pane] {
+        let full = CGRect(origin: .zero, size: viewSize)
+        if tool == .crop { return [Pane(rect: full, clip: full, original: false)] }
+        return [Pane(rect: full, clip: full, original: showOriginal)]
+    }
+
+    func fitZoom(_ pane: CGRect) -> CGFloat {
+        let o = outSize
+        let pad: CGFloat = tool == .crop ? 0.84 : 0.95
+        return max(min(pane.width / o.width, pane.height / o.height) * pad, 1e-4)
+    }
+
+    func viewport(_ pane: CGRect) -> Viewport {
+        Viewport(pane: pane, outSize: outSize, zoom: zoom ?? fitZoom(pane), center: center)
+    }
+
+    /// 当前起作用的那个窗格（并排对比时取鼠标所在的一侧，否则取"修改后"一侧）
+    func canvasMap(at pt: CGPoint? = nil) -> CanvasMap? {
+        guard let src = source, let g = geo else { return nil }
+        let ps = panes()
+        let pane = ps.last!
+        let m = tool == .crop ? g.toDisplay : g.toOutput
+        return CanvasMap(vp: viewport(pane.rect), m: m, inv: m.inverse, srcSize: src.fullSize)
+    }
+
+    var zoomPercent: Int {
+        let z = zoom ?? fitZoom(panes().last!.rect)
+        return Int((z * backingScale * 100).rounded())
+    }
+
+    func setZoom(percent: CGFloat?) {
+        if let p = percent { zoom = p / 100 / backingScale } else { zoom = nil; center = CGPoint(x: 0.5, y: 0.5) }
+    }
+
+    func zoom(by factor: CGFloat, at pt: CGPoint) {
+        guard let map = canvasMap(at: pt) else { return }
+        let vp = map.vp
+        let fit = fitZoom(vp.pane)
+        let z = min(max(vp.zoom * factor, fit * 0.5), 16 / backingScale)
+        if z <= fit * 1.02 && factor < 1 && zoom != nil && vp.zoom >= fit {
+            zoom = nil; center = CGPoint(x: 0.5, y: 0.5); return
+        }
+        let n = vp.toNorm(pt)
+        zoom = z
+        center = clampCenter(CGPoint(x: n.x - (pt.x - vp.pane.midX) / (vp.outSize.width * z),
+                                     y: n.y - (pt.y - vp.pane.midY) / (vp.outSize.height * z)))
+    }
+
+    /// 缩放到指定百分比，并让鼠标下的那个像素保持在鼠标下
+    func zoomTo(percent: CGFloat, at pt: CGPoint) {
+        guard let map = canvasMap(at: pt) else { return }
+        let vp = map.vp
+        let n = vp.toNorm(pt)
+        let z = percent / 100 / backingScale
+        zoom = z
+        center = clampCenter(CGPoint(x: n.x - (pt.x - vp.pane.midX) / (vp.outSize.width * z),
+                                     y: n.y - (pt.y - vp.pane.midY) / (vp.outSize.height * z)))
+    }
+
+    func pan(by d: CGPoint) {
+        guard let map = canvasMap() else { return }
+        let vp = map.vp
+        center = clampCenter(CGPoint(x: center.x - d.x / (vp.outSize.width * vp.zoom),
+                                     y: center.y - d.y / (vp.outSize.height * vp.zoom)))
+    }
+
+    private func clampCenter(_ c: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(c.x, 0), 1), y: min(max(c.y, 0), 1))
+    }
+
+    func renderOptions(original: Bool) -> RenderOptions {
+        var o = RenderOptions()
+        o.uncropped = tool == .crop
+        o.original = original
+        if !original && tool != .crop {
+            if tool == .mask, showMaskOverlay, let id = selectedMask { o.overlayMask = id }
+            o.preview = preview
+            o.clipHi = clipWarning
+            o.clipLo = clipWarning
+        }
+        return o
+    }
+
+    // MARK: - 蒙版
+
+    var selectedMaskIndex: Int? { selectedMask.flatMap { id in params.masks.firstIndex { $0.id == id } } }
+
+    func addMask(_ kind: MaskKind) {
+        let n = params.masks.filter { $0.kind == kind }.count + 1
+        let m = Mask(kind: kind, name: "\(kind.title) \(n)")
+        params.masks.append(m)
+        selectedMask = m.id
+        showMaskOverlay = true
+        commit("添加蒙版：\(kind.title)")
+        if kind == .subject { detectSubject() }
+    }
+
+    func deleteMask(_ id: UUID) {
+        params.masks.removeAll { $0.id == id }
+        if selectedMask == id { selectedMask = params.masks.last?.id }
+        commit("删除蒙版")
+    }
+
+    func detectSubject() {
+        guard let src = source, src.subjectMask == nil, !subjectBusy else { return }
+        subjectBusy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = src.detectSubject()
+            DispatchQueue.main.async {
+                self.subjectBusy = false
+                if !ok { self.flash("这张照片里没有识别到明显的主体") }
+                self.redraw(); self.scheduleScopes()
+            }
+        }
+    }
+
+    /// 蒙版的控制点（原图归一化坐标）。线性：[p0, p1]；径向：[中心, 横轴端点, 纵轴端点]
+    func maskHandles(_ m: Mask) -> [CGPoint] {
+        guard let s = source?.fullSize else { return [] }
+        switch m.kind {
+        case .linear: return [m.p0, m.p1]
+        case .radial:
+            let c = CGPoint(x: m.center.x * s.width, y: m.center.y * s.height)
+            let ca = cos(m.angle), sa = sin(m.angle)
+            let ax = m.rx * s.width, ay = m.ry * s.width
+            return [m.center,
+                    CGPoint(x: (c.x + ca * ax) / s.width, y: (c.y + sa * ax) / s.height),
+                    CGPoint(x: (c.x + sa * ay) / s.width, y: (c.y - ca * ay) / s.height)]
+        default: return []
+        }
+    }
+
+    // MARK: - 导出
+
+    func export(_ settings: ExportSettings, to url: URL) {
+        guard let src = source else { return }
+        let p = params
+        exportProgress = 0
+        DispatchQueue.global(qos: .userInitiated).async {
+            var msg = "已导出 \(url.lastPathComponent)"
+            do { try Exporter.export(src, p, settings, to: url) } catch { msg = "导出失败：\(error.localizedDescription)" }
+            DispatchQueue.main.async { self.exportProgress = nil; self.flash(msg) }
+        }
+    }
+
+    func exportAll(_ settings: ExportSettings, toFolder dir: URL) {
+        persist()
+        let list = items
+        let current = currentURL
+        let currentParams = params
+        exportProgress = 0
+        DispatchQueue.global(qos: .userInitiated).async {
+            var done = 0, failed = 0
+            for (i, u) in list.enumerated() {
+                autoreleasepool {
+                    if let src = PhotoSource(url: u) {
+                        var p = u == current ? currentParams : (EditStore.load(u) ?? src.defaultParams)
+                        if !src.isRAW { p.raw = src.defaultParams.raw }
+                        let name = u.deletingPathExtension().lastPathComponent + settings.suffix + "." + settings.format.ext
+                        do { try Exporter.export(src, p, settings, to: dir.appendingPathComponent(name)); done += 1 } catch { failed += 1 }
+                    } else { failed += 1 }
+                }
+                DispatchQueue.main.async { self.exportProgress = Double(i + 1) / Double(list.count) }
+            }
+            DispatchQueue.main.async {
+                self.exportProgress = nil
+                self.flash(failed == 0 ? "已导出 \(done) 张照片" : "导出 \(done) 张，失败 \(failed) 张")
+            }
+        }
+    }
+}
