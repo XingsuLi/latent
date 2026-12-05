@@ -102,7 +102,9 @@ enum ExportColorSpace: String, CaseIterable, Identifiable {
 
 struct ExportSettings {
     var format = ExportFormat.jpeg
-    var quality = 0.92
+    /// 压缩质量不单独设置，跟着尺寸线性变化：100% → 95，25% 及以下 → 75。
+    /// 大图是拿来存档和细看的，值得高质量；缩小的图是拿来分享的，压狠一点也看不出来。
+    var quality: Double { 0.75 + 0.20 * min(max((scale - 0.25) / 0.75, 0), 1) }
     var scale = 1.0              // 像素尺寸相对原图（裁剪后）的比例，1 = 原始尺寸
     var colorSpace = ExportColorSpace.sRGB
     var sixteenBit = false

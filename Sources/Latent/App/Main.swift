@@ -90,9 +90,7 @@ enum Headless {
             var p = src.defaultParams
             p.light.contrast = 0.2
             var s = ExportSettings()
-            let parts = test.split(separator: ":").compactMap { Double($0) }   // export:<比例>:<质量>
-            s.scale = parts.first ?? 0.5
-            if parts.count > 1 { s.quality = parts[1] }
+            s.scale = test.split(separator: ":").compactMap { Double($0) }.first ?? 0.5   // export:<比例>
             do { try Exporter.export(src, p, s, to: URL(fileURLWithPath: output)); print("exported") }
             catch { print("export failed: \(error)"); return 1 }
             return 0

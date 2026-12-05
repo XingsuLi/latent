@@ -162,7 +162,7 @@ struct ExportSheet: View {
 
     /// 会影响文件大小的设置拼成一个键：它一变就重新预估
     private var estimateKey: String {
-        "\(s.format.rawValue)|\(s.quality)|\(s.scale)|\(s.colorSpace.rawValue)|\(s.sixteenBit)|\(s.keepMetadata)"
+        "\(s.format.rawValue)|\(s.scale)|\(s.colorSpace.rawValue)|\(s.sixteenBit)|\(s.keepMetadata)"
     }
 
     private func bytes(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
@@ -172,12 +172,6 @@ struct ExportSheet: View {
             Text("导出").font(.title3.weight(.semibold))
             Form {
                 Picker("格式", selection: $s.format) { ForEach(ExportFormat.allCases) { Text($0.title).tag($0) } }
-                if s.format.supportsQuality {
-                    HStack {
-                        Slider(value: $s.quality, in: 0.3...1) { Text("质量") }
-                        Text("\(Int(s.quality * 100))").monospacedDigit().frame(width: 30)
-                    }
-                }
                 if s.format.supports16Bit { Toggle("16 位色深", isOn: $s.sixteenBit) }
                 Picker("色彩空间", selection: $s.colorSpace) { ForEach(ExportColorSpace.allCases) { Text($0.title).tag($0) } }
                 HStack {
@@ -200,7 +194,8 @@ struct ExportSheet: View {
             if let g = model.geo {
                 let w = Int((Double(g.outputSize.width) * s.scale).rounded()), h = Int((Double(g.outputSize.height) * s.scale).rounded())
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(w) × \(h) 像素").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("\(w) × \(h) 像素" + (s.format.supportsQuality ? " · 压缩质量 \(Int((s.quality * 100).rounded()))" : ""))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                     HStack(spacing: 6) {
                         if let n = estimate {
                             Text("预计 \(bytes(n))").font(.system(size: 13, weight: .semibold))
