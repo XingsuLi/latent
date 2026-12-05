@@ -86,10 +86,13 @@ enum Headless {
         let url = URL(fileURLWithPath: input)
         guard let src = PhotoSource(url: url) else { print("cannot open \(input)"); return 1 }
         print("opened: raw=\(src.isRAW) size=\(Int(src.fullSize.width))x\(Int(src.fullSize.height)) proxyScale=\(src.proxyScale)")
-        if test == "export" {
+        if test.hasPrefix("export") {
             var p = src.defaultParams
             p.light.contrast = 0.2
-            var s = ExportSettings(); s.resize = true; s.longEdge = 1600
+            var s = ExportSettings()
+            let parts = test.split(separator: ":").compactMap { Double($0) }   // export:<比例>:<质量>
+            s.scale = parts.first ?? 0.5
+            if parts.count > 1 { s.quality = parts[1] }
             do { try Exporter.export(src, p, s, to: URL(fileURLWithPath: output)); print("exported") }
             catch { print("export failed: \(error)"); return 1 }
             return 0

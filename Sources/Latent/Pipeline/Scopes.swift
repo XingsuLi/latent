@@ -103,8 +103,7 @@ enum ExportColorSpace: String, CaseIterable, Identifiable {
 struct ExportSettings {
     var format = ExportFormat.jpeg
     var quality = 0.92
-    var resize = false
-    var longEdge = 2048.0
+    var scale = 1.0              // 像素尺寸相对原图（裁剪后）的比例，1 = 原始尺寸
     var colorSpace = ExportColorSpace.sRGB
     var sixteenBit = false
     var keepMetadata = true
@@ -118,15 +117,19 @@ enum ExportError: LocalizedError {
 
 enum Exporter {
     static func export(_ src: PhotoSource, _ params: EditParameters, _ s: ExportSettings, to url: URL) throws {
+        try encode(src, params, s).write(to: url, options: .atomic)
+    }
+
+    /// 渲染并编码成文件数据。导出和"预计文件大小"共用这一条路径，所以预估值就是真实值。
+    static func encode(_ src: PhotoSource, _ params: EditParameters, _ s: ExportSettings) throws -> Data {
         let r = Renderer.shared
         let out = r.render(src, params, quality: .full)
         var img = out.image
         var ext = img.extent
-        let long = max(ext.width, ext.height)
-        if s.resize, s.longEdge >= 16, CGFloat(s.longEdge) < long {
+        if s.scale < 0.999 {
             let f = CIFilter.lanczosScaleTransform()
             f.inputImage = img.clampedToExtent()
-            f.scale = Float(CGFloat(s.longEdge) / long)
+            f.scale = Float(max(s.scale, 0.05))
             f.aspectRatio = 1
             ext = CGRect(x: 0, y: 0, width: (ext.width * CGFloat(f.scale)).rounded(), height: (ext.height * CGFloat(f.scale)).rounded())
             img = (f.outputImage ?? img).cropped(to: ext)
@@ -159,12 +162,15 @@ enum Exporter {
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): s.quality
         ]
         let deep: CIFormat = s.sixteenBit ? .RGBA16 : .RGBA8
+        let data: Data?
         switch s.format {
-        case .jpeg: try r.context.writeJPEGRepresentation(of: img, to: url, colorSpace: cs, options: q)
-        case .png: try r.context.writePNGRepresentation(of: img, to: url, format: deep, colorSpace: cs, options: [:])
-        case .tiff: try r.context.writeTIFFRepresentation(of: img, to: url, format: deep, colorSpace: cs, options: [:])
-        case .heic: try r.context.writeHEIFRepresentation(of: img, to: url, format: .RGBA8, colorSpace: cs, options: q)
+        case .jpeg: data = r.context.jpegRepresentation(of: img, colorSpace: cs, options: q)
+        case .png: data = r.context.pngRepresentation(of: img, format: deep, colorSpace: cs, options: [:])
+        case .tiff: data = r.context.tiffRepresentation(of: img, format: deep, colorSpace: cs, options: [:])
+        case .heic: data = r.context.heifRepresentation(of: img, format: .RGBA8, colorSpace: cs, options: q)
         }
+        guard let data else { throw ExportError.renderFailed }
+        return data
     }
 }
 

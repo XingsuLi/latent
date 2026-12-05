@@ -158,6 +158,14 @@ struct ExportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var s = ExportSettings()
+    @State private var estimate: Int?
+
+    /// 会影响文件大小的设置拼成一个键：它一变就重新预估
+    private var estimateKey: String {
+        "\(s.format.rawValue)|\(s.quality)|\(s.scale)|\(s.colorSpace.rawValue)|\(s.sixteenBit)|\(s.keepMetadata)"
+    }
+
+    private func bytes(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -172,20 +180,41 @@ struct ExportSheet: View {
                 }
                 if s.format.supports16Bit { Toggle("16 位色深", isOn: $s.sixteenBit) }
                 Picker("色彩空间", selection: $s.colorSpace) { ForEach(ExportColorSpace.allCases) { Text($0.title).tag($0) } }
-                Toggle("限制长边尺寸", isOn: $s.resize)
-                if s.resize {
-                    HStack {
-                        TextField("长边", value: $s.longEdge, format: .number.grouping(.never)).frame(width: 90)
-                        Text("像素").foregroundStyle(.secondary)
+                HStack {
+                    Slider(value: $s.scale, in: 0.1...1, step: 0.05) { Text("尺寸") }
+                    Text("\(Int((s.scale * 100).rounded()))%").monospacedDigit().frame(width: 38, alignment: .trailing)
+                }
+                LabeledContent("") {
+                    HStack(spacing: 6) {
+                        ForEach([1.0, 0.75, 0.5, 0.25], id: \.self) { v in
+                            Button("\(Int(v * 100))%") { s.scale = v }
+                                .controlSize(.small).tint(abs(s.scale - v) < 0.001 ? Theme.accent : nil)
+                        }
                     }
+                    .padding(.bottom, 6)
                 }
                 Toggle("保留拍摄信息（EXIF / GPS）", isOn: $s.keepMetadata)
                 TextField("批量导出的文件名后缀", text: $s.suffix)
             }
             .formStyle(.columns)
             if let g = model.geo {
-                let scale = s.resize ? min(1, s.longEdge / Double(max(g.outputSize.width, g.outputSize.height))) : 1
-                Hint("输出尺寸：\(Int(Double(g.outputSize.width) * scale)) × \(Int(Double(g.outputSize.height) * scale)) 像素")
+                let w = Int((Double(g.outputSize.width) * s.scale).rounded()), h = Int((Double(g.outputSize.height) * s.scale).rounded())
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(w) × \(h) 像素").font(.system(size: 11)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        if let n = estimate {
+                            Text("预计 \(bytes(n))").font(.system(size: 13, weight: .semibold))
+                            if let o = originalBytes, o > 0 {
+                                Text("原文件 \(bytes(o)) 的 \(Int((Double(n) / Double(o) * 100).rounded()))%")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            ProgressView().controlSize(.small)
+                            Text("正在计算文件大小…").font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(height: 18)
+                }
             }
             HStack {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -195,6 +224,20 @@ struct ExportSheet: View {
             }
         }
         .padding(20).frame(width: 420)
+        .task(id: estimateKey) {
+            // 拖滑块时不停地变，等停下来 0.3 秒再真的编码一次，得到的就是实际文件大小
+            estimate = nil
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let src = model.source else { return }
+            let p = model.params, cfg = s
+            let n = await Task.detached(priority: .userInitiated) { (try? Exporter.encode(src, p, cfg))?.count }.value
+            if !Task.isCancelled { estimate = n }
+        }
+    }
+
+    private var originalBytes: Int? {
+        guard let u = model.currentURL else { return nil }
+        return (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
     }
 
     private func exportOne() {
