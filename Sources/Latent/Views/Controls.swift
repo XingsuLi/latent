@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 
-/// 调整滑块。支持：拖动、单击跳转、靠近默认值时吸附、双击复位、按住 ⌥ 拖动为精细模式（灵敏度约 1/7）。
+/// 调整滑块。支持：拖动、单击跳转、靠近默认值时吸附、双击复位、按住 ⌥ 拖动为精细模式（灵敏度约 1/7）、
+/// 点击右上角的数值直接键入。
 struct AdjSlider: View {
     let title: String
     @Binding var value: Double
@@ -11,9 +12,13 @@ struct AdjSlider: View {
     var digits: Int = 0
     var gradient: [Color]? = nil
     var suffix = ""
+    /// 吸附到默认值的范围，占整个量程的比例；0 = 不吸附
+    var snap: Double = 0.012
     var onEnd: () -> Void = {}
 
     @State private var startValue: Double?
+    @State private var draft: String?          // 非 nil 时正在键入数值
+    @FocusState private var typing: Bool
 
     private var span: Double { range.upperBound - range.lowerBound }
 
@@ -30,11 +35,43 @@ struct AdjSlider: View {
             HStack {
                 Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
-                Text(text).font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(value == def ? Color.secondary : Color.primary)
+                if draft != nil {
+                    TextField("", text: Binding(get: { draft ?? "" }, set: { draft = $0 }))
+                        .textFieldStyle(.plain).font(.system(size: 11).monospacedDigit())
+                        .multilineTextAlignment(.trailing)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.12)))
+                        .frame(width: 58)
+                        .focused($typing)
+                        .onSubmit { commitDraft() }
+                        .onExitCommand { draft = nil; AppModel.shared.focusCanvas() }
+                        .onChange(of: typing) { was, on in if was && !on { commitDraft() } }
+                        .onDisappear { commitDraft() }             // 没按回车就切走了，也算数
+                } else {
+                    Text(text).font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(value == def ? Color.secondary : Color.primary)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            draft = String(format: "%.\(digits)f", value * scale)
+                            DispatchQueue.main.async { typing = true }   // 输入框出现之后才能拿到焦点
+                        }
+                        .help("点击输入数值")
+                }
             }
             GeometryReader { geo in track(geo.size.width) }.frame(height: 14)
         }
+    }
+
+    /// 键入的内容可以带正负号、单位或 %；解析不了就当作取消。
+    private func commitDraft() {
+        guard let d = draft else { return }
+        draft = nil
+        defer { AppModel.shared.focusCanvas() }      // 把键盘焦点还给画布，单键快捷键才继续有效
+        let cleaned = d.replacingOccurrences(of: "，", with: ".").replacingOccurrences(of: ",", with: ".")
+            .replacingOccurrences(of: "−", with: "-").filter { "0123456789.-".contains($0) }
+        guard let n = Double(cleaned) else { return }
+        let v = min(max(n / scale, range.lowerBound), range.upperBound)
+        if v != value { value = v; onEnd() }
     }
 
     private func track(_ w: CGFloat) -> some View {
@@ -72,7 +109,7 @@ struct AdjSlider: View {
                     v = (startValue ?? value) + Double(g.translation.width / usable) * span * 0.15
                 } else {
                     v = range.lowerBound + Double(min(max((g.location.x - knob / 2) / usable, 0), 1)) * span
-                    if abs(v - def) < span * 0.012 { v = def }
+                    if abs(v - def) < span * snap { v = def }
                 }
                 value = min(max(v, range.lowerBound), range.upperBound)
             }

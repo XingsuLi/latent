@@ -26,7 +26,7 @@ struct CropPanel: View {
                 }
                 PanelSection("旋转与翻转") {
                     AdjSlider(title: "拉直", value: Binding(get: { model.params.geometry.straighten }, set: { setStraighten($0) }),
-                              range: -45...45, scale: 1, digits: 1, suffix: "°", onEnd: { model.commit("拉直") })
+                              range: -45...45, scale: 1, digits: 1, suffix: "°", snap: 0, onEnd: { model.commit("拉直") })
                     HStack(spacing: 6) {
                         iconButton("rotate.left", "逆时针 90°") { g in g.rotateQuarter(clockwise: false) }
                         iconButton("rotate.right", "顺时针 90°") { g in g.rotateQuarter(clockwise: true) }
