@@ -277,13 +277,18 @@ struct HealPanel: View {
                         spotSlider("大小", \.radius, 0.003...0.15, def: 0.015, scale: 1000, i)
                         spotSlider("羽化", \.feather, 0.05...1, def: 0.4, scale: 100, i)
                         spotSlider("不透明度", \.opacity, 0...1, def: 1, scale: 100, i)
-                        Picker("", selection: Binding(get: { model.params.spots[i].heal },
-                                                     set: { model.params.spots[i].heal = $0; model.commit("修复模式") })) {
+                        Picker("", selection: Binding(get: { model.params.spots.indices.contains(i) ? model.params.spots[i].heal : true },
+                                                     set: { v in
+                                                         guard model.params.spots.indices.contains(i) else { return }
+                                                         model.params.spots[i].heal = v; model.commit("修复模式")
+                                                     })) {
                             Text("修复").tag(true); Text("仿制").tag(false)
                         }
                         .pickerStyle(.segmented).labelsHidden().controlSize(.small)
                         Button("删除这个污点") {
-                            model.params.spots.remove(at: i); model.selectedSpot = nil; model.commit("删除污点")
+                            model.selectedSpot = nil
+                            if model.params.spots.indices.contains(i) { model.params.spots.remove(at: i) }
+                            model.commit("删除污点")
                         }
                         .controlSize(.small)
                         Hint("拖动实线圆移动位置；拖动虚线圆选择取样来源。")
@@ -291,7 +296,7 @@ struct HealPanel: View {
                 }
                 PanelSection("全部") {
                     Text("共 \(model.params.spots.count) 处").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Button("清除全部") { model.params.spots = []; model.selectedSpot = nil; model.commit("清除全部污点") }
+                    Button("清除全部") { model.selectedSpot = nil; model.params.spots = []; model.commit("清除全部污点") }
                         .controlSize(.small).disabled(model.params.spots.isEmpty)
                 }
             }
