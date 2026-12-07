@@ -113,17 +113,49 @@ struct ExportSettings {
 }
 
 enum ExportError: LocalizedError {
-    case renderFailed
-    var errorDescription: String? { "渲染失败" }
+    case renderFailed, sourceFile, missingSubject
+    var errorDescription: String? {
+        switch self {
+        case .renderFailed: return "渲染失败"
+        case .sourceFile: return "请选择其他文件名，以保留原图"
+        case .missingSubject: return "无法生成主体蒙版"
+        }
+    }
 }
 
 enum Exporter {
+    static func checkDestination(_ src: PhotoSource, _ url: URL) throws {
+        var original = stat(), target = stat()
+        if stat(src.url.path, &original) == 0, stat(url.path, &target) == 0,
+           original.st_dev == target.st_dev, original.st_ino == target.st_ino { throw ExportError.sourceFile }
+    }
+
+    /// Stage on the destination volume, then publish without replacing an existing file.
+    static func exportUnique(_ src: PhotoSource, _ params: EditParameters, _ s: ExportSettings, in dir: URL) throws {
+        let data = try encode(src, params, s)
+        let temp = dir.appendingPathComponent(".latent-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try data.write(to: temp, options: .withoutOverwriting)
+        let stem = src.url.deletingPathExtension().lastPathComponent + s.suffix
+        var number = 1
+        while true {
+            let name = stem + (number == 1 ? "" : "-\(number)") + "." + s.format.ext
+            let target = dir.appendingPathComponent(name)
+            if renamex_np(temp.path, target.path, UInt32(RENAME_EXCL)) == 0 { return }
+            let code = errno
+            guard code == EEXIST else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+            number += 1
+        }
+    }
+
     static func export(_ src: PhotoSource, _ params: EditParameters, _ s: ExportSettings, to url: URL) throws {
+        try checkDestination(src, url)
         try encode(src, params, s).write(to: url, options: .atomic)
     }
 
     /// 渲染并编码成文件数据。导出和"预计文件大小"共用这一条路径，所以预估值就是真实值。
     static func encode(_ src: PhotoSource, _ params: EditParameters, _ s: ExportSettings) throws -> Data {
+        guard src.prepareMasks(params) else { throw ExportError.missingSubject }
         let r = Renderer.shared
         let out = r.render(src, params, quality: .full)
         var img = out.image
@@ -176,6 +208,12 @@ enum Exporter {
     }
 }
 
+struct EditDocument: Codable {
+    var current: EditParameters { history[historyIndex].params }
+    var history: [HistoryEntry]
+    var historyIndex: Int
+}
+
 /// 每张照片的编辑参数存成一个 JSON 旁注文件，放在 Application Support 里，不碰用户的照片文件夹
 enum EditStore {
     static let dir: URL = {
@@ -191,16 +229,51 @@ enum EditStore {
         return dir.appendingPathComponent("Edits/\(String(h, radix: 16)).json")
     }
 
+    private static func read(_ url: URL) throws -> EditDocument? {
+        let data: Data
+        do { data = try Data(contentsOf: file(for: url)) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return nil }
+        let decoder = JSONDecoder()
+        let doc: EditDocument
+        do { doc = try decoder.decode(EditDocument.self, from: data) }
+        catch DecodingError.keyNotFound(let key, _) where key.stringValue == "history" {
+            let p = try decoder.decode(EditParameters.self, from: data)
+            return EditDocument(history: [HistoryEntry(label: "已保存的调整", params: p)], historyIndex: 0)
+        }
+        guard doc.history.indices.contains(doc.historyIndex) else { throw CocoaError(.fileReadCorruptFile) }
+        return doc
+    }
+
+    static func open(_ url: URL, source: PhotoSource) throws -> EditDocument {
+        var doc = try read(url) ?? EditDocument(history: [HistoryEntry(label: "打开", params: source.defaultParams)], historyIndex: 0)
+        if !source.isRAW {
+            for i in doc.history.indices { doc.history[i].params.raw = source.defaultParams.raw }
+        }
+        return doc
+    }
+
     static func load(_ url: URL) -> EditParameters? {
-        guard let d = try? Data(contentsOf: file(for: url)) else { return nil }
-        return try? JSONDecoder().decode(EditParameters.self, from: d)
+        guard let doc = try? read(url) else { return nil }
+        return doc.history[doc.historyIndex].params
     }
 
-    static func save(_ url: URL, _ p: EditParameters) {
-        if let d = try? JSONEncoder().encode(p) { try? d.write(to: file(for: url), options: .atomic) }
+    static func save(_ url: URL, _ doc: EditDocument) throws {
+        let target = file(for: url)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(doc).write(to: target, options: .atomic)
     }
 
-    static func remove(_ url: URL) { try? FileManager.default.removeItem(at: file(for: url)) }
+    static func movePhoto(_ url: URL, to target: URL) throws {
+        let fm = FileManager.default
+        let from = file(for: url), to = file(for: target)
+        guard !fm.fileExists(atPath: to.path) else { throw CocoaError(.fileWriteFileExists) }
+        if fm.fileExists(atPath: from.path) {
+            try fm.copyItem(at: from, to: to)
+            do { try fm.moveItem(at: url, to: target) }
+            catch { try fm.removeItem(at: to); throw error }
+            try fm.removeItem(at: from)
+        } else { try fm.moveItem(at: url, to: target) }
+    }
 
     static func has(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: file(for: url).path) }
 }

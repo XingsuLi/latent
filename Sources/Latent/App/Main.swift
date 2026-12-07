@@ -104,7 +104,11 @@ enum Headless {
         if let sc = Scopes.compute(out) { print(String(format: "clipHi=%.3f clipLo=%.3f", sc.clipHi, sc.clipLo)) }
         let rep = NSBitmapImageRep(cgImage: cg)
         guard let data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else { return 1 }
-        try? data.write(to: URL(fileURLWithPath: output))
+        do {
+            let target = URL(fileURLWithPath: output)
+            try Exporter.checkDestination(src, target)
+            try data.write(to: target, options: .atomic)
+        } catch { print("write failed: \(error.localizedDescription)"); return 1 }
         return 0
     }
 }

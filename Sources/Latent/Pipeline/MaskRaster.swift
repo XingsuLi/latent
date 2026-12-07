@@ -42,19 +42,19 @@ final class BrushCache {
             let last = old.count - 1
             if last > 0 && Array(new[0..<last]) != Array(old[0..<last]) { incremental = false }
             let a = old[last], b = new[last]
-            if b.points.count < a.points.count || b.radius != a.radius || b.erase != a.erase
-                || b.points.first != a.points.first || (a.points.count > 0 && b.points[a.points.count - 1] != a.points.last) {
+            if b.radius != a.radius || b.erase != a.erase || b.feather != a.feather || b.flow != a.flow
+                || !b.points.starts(with: a.points) {
                 incremental = false
             }
         }
         if incremental {
             if let lastOld = old.last {
-                stamp(entry.ctx, new[old.count - 1], from: max(lastOld.points.count - 1, 0))
+                stamp(entry.ctx, new[old.count - 1], after: lastOld.points.count)
             }
-            for i in old.count..<new.count { stamp(entry.ctx, new[i], from: 0) }
+            for i in old.count..<new.count { stamp(entry.ctx, new[i], after: 0) }
         } else {
             clear(entry)
-            for st in new { stamp(entry.ctx, st, from: 0) }
+            for st in new { stamp(entry.ctx, st, after: 0) }
         }
         entry.drawn = new
         entry.image = entry.ctx.makeImage().map { CIImage(cgImage: $0, options: [.colorSpace: NSNull()]) }
@@ -66,8 +66,8 @@ final class BrushCache {
         e.ctx.fill(CGRect(x: 0, y: 0, width: e.ctx.width, height: e.ctx.height))
     }
 
-    private func stamp(_ ctx: CGContext, _ st: BrushStroke, from start: Int) {
-        guard !st.points.isEmpty else { return }
+    private func stamp(_ ctx: CGContext, _ st: BrushStroke, after drawn: Int) {
+        guard drawn < st.points.count else { return }
         let w = CGFloat(ctx.width), h = CGFloat(ctx.height)
         let r = max(1, CGFloat(st.radius) * w)
         let v: CGFloat = st.erase ? 0 : 1
@@ -80,9 +80,9 @@ final class BrushCache {
             ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: r, options: [])
         }
         let spacing = max(1, r * 0.25)
-        if start == 0 { dab(px(st.points[0])) }
+        if drawn == 0 { dab(px(st.points[0])) }
         guard st.points.count > 1 else { return }
-        for i in max(start, 0)..<(st.points.count - 1) {
+        for i in max(drawn - 1, 0)..<(st.points.count - 1) {
             let p0 = px(st.points[i]), p1 = px(st.points[i + 1])
             let d = hypot(p1.x - p0.x, p1.y - p0.y)
             let n = max(1, Int(d / spacing))
@@ -103,7 +103,8 @@ enum CubeLUT {
     static func load(_ path: String) -> Cube? {
         lock.lock(); defer { lock.unlock() }
         if let c = cache[path] { return c }
-        guard let text = try? String(contentsOfFile: path, encoding: .utf8) ?? String(contentsOfFile: path, encoding: .isoLatin1)
+        guard let data = FileManager.default.contents(atPath: path),
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
         else { return nil }
         var n = 0
         var vals: [Float] = []
@@ -111,8 +112,9 @@ enum CubeLUT {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
             if line.hasPrefix("LUT_3D_SIZE") {
-                n = Int(line.split(separator: " ").last ?? "") ?? 0
-                vals.reserveCapacity(n * n * n * 4)
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count >= 2, let size = Int(fields[1]), size >= 2 else { return nil }
+                n = size
                 continue
             }
             guard let f = line.first, f.isNumber || f == "-" || f == "." else { continue }
@@ -120,7 +122,7 @@ enum CubeLUT {
             guard parts.count >= 3, let r = Float(parts[0]), let g = Float(parts[1]), let b = Float(parts[2]) else { continue }
             vals.append(contentsOf: [r, g, b, 1])
         }
-        guard n >= 2, vals.count == n * n * n * 4 else { return nil }
+        guard n >= 2, vals.count / 4 / n / n == n, vals.count == n * n * n * 4 else { return nil }
         if n > 64 { (vals, n) = resample(vals, from: n, to: 64) }
         let cube = Cube(data: vals.withUnsafeBufferPointer { Data(buffer: $0) }, dimension: n)
         cache[path] = cube

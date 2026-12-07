@@ -30,7 +30,13 @@ final class PhotoSource {
     private(set) var defaultParams = EditParameters()
     private(set) var asShotTemp = 5500.0
     private(set) var asShotTint = 0.0
-    var subjectMask: CIImage?
+    private let detectionLock = NSLock()
+    private var storedSubjectMask: CIImage?
+    var subjectMask: CIImage? { lock.withLock { storedSubjectMask } }
+
+    func prepareMasks(_ params: EditParameters) -> Bool {
+        !params.masks.contains { $0.enabled && $0.kind == .subject } || detectSubject()
+    }
 
     private let rawFilter: CIRAWFilter?
     private let fullImage: CIImage?
@@ -158,6 +164,8 @@ final class PhotoSource {
     /// 用系统的 Vision 模型抠出前景主体，结果缓存为一张灰度蒙版
     @discardableResult
     func detectSubject() -> Bool {
+        detectionLock.lock(); defer { detectionLock.unlock() }
+        if subjectMask != nil { return true }
         guard let cg = thumbCG() else { return false }
         let req = VNGenerateForegroundInstanceMaskRequest()
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
@@ -165,7 +173,7 @@ final class PhotoSource {
             try handler.perform([req])
             guard let obs = req.results?.first else { return false }
             let buf = try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
-            subjectMask = CIImage(cvPixelBuffer: buf, options: [.colorSpace: NSNull()])
+            lock.withLock { storedSubjectMask = CIImage(cvPixelBuffer: buf, options: [.colorSpace: NSNull()]) }
             return true
         } catch {
             NSLog("主体识别失败: \(error.localizedDescription)")

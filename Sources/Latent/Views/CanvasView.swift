@@ -1,8 +1,8 @@
 import SwiftUI
-import MetalKit
+import AppKit
 import CoreImage
 
-/// 主画布。MTKView 只在需要时重绘（参数变化 → needsDisplay），每次重绘都重新搭一遍滤镜图交给 GPU。
+/// 主画布。只在需要时重绘（参数变化 → needsDisplay），每次重绘都重新搭一遍滤镜图交给 GPU。
 struct CanvasView: NSViewRepresentable {
     let model: AppModel
 
@@ -16,9 +16,8 @@ struct CanvasView: NSViewRepresentable {
 
 enum CropHandle { case move, tl, tr, br, bl, top, right, bottom, left }
 
-final class CanvasNSView: MTKView, MTKViewDelegate {
+final class CanvasNSView: NSView {
     let model: AppModel
-    private let queue: MTLCommandQueue
 
     private enum Drag {
         case none
@@ -35,16 +34,8 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
     private var pressPt = CGPoint.zero
     init(model: AppModel) {
         self.model = model
-        let r = Renderer.shared
-        queue = r.device.makeCommandQueue()!
-        super.init(frame: .zero, device: r.device)
-        delegate = self
-        isPaused = true
-        enableSetNeedsDisplay = true
-        framebufferOnly = false
-        colorPixelFormat = .bgra8Unorm
-        clearColor = MTLClearColor(red: 0.07, green: 0.07, blue: 0.07, alpha: 1)
-        (layer as? CAMetalLayer)?.colorspace = r.displayP3
+        super.init(frame: .zero)
+        wantsLayer = true
     }
 
     required init(coder: NSCoder) { fatalError() }
@@ -55,7 +46,6 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        (layer as? CAMetalLayer)?.colorspace = Renderer.shared.displayP3
         window?.makeFirstResponder(self)
         syncSize()
     }
@@ -79,14 +69,18 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
         }
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { syncSize() }
+    override func layout() {
+        super.layout()
+        syncSize()
+        needsDisplay = true
+    }
 
     // MARK: 绘制
 
-    func draw(in view: MTKView) {
-        guard let drawable = currentDrawable, let cb = queue.makeCommandBuffer() else { return }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext, bounds.width > 1, bounds.height > 1 else { return }
         if debugDraw { NSLog("draw tool=\(model.tool.rawValue) zoom=\(String(describing: model.zoom)) exp=\(model.params.light.exposure) orig=\(model.showOriginal)") }
-        let px = drawableSize
+        let px = convertToBacking(bounds).integral.size
         let full = CGRect(origin: .zero, size: px)
         let bs = px.width / max(bounds.width, 1)
         let r = Renderer.shared
@@ -112,12 +106,9 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
             }
         }
 
-        let dest = CIRenderDestination(width: Int(px.width), height: Int(px.height), pixelFormat: colorPixelFormat,
-                                       commandBuffer: cb, mtlTextureProvider: { drawable.texture })
-        dest.colorSpace = r.displayP3
-        _ = try? r.context.startTask(toRender: frame, from: full, to: dest, at: .zero)
-        cb.present(drawable)
-        cb.commit()
+        if let image = r.context.createCGImage(frame, from: full, format: .RGBA8, colorSpace: r.displayP3) {
+            context.draw(image, in: bounds)
+        }
     }
 
     // MARK: 事件

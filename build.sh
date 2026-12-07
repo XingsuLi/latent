@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 APP="build/Latent.app"
-swift build -c release 2>&1 | grep -E "error|warning: unre|Compiling|Build complete|Linking" | grep -v "^\[" | tail -40 || true
+swift build -c release
 BIN="$(swift build -c release --show-bin-path)/Latent"
 [ -x "$BIN" ] || { echo "BUILD FAILED"; exit 1; }
 rm -rf "$APP"

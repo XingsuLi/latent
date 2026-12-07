@@ -159,6 +159,7 @@ struct ExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var s = ExportSettings()
     @State private var estimate: Int?
+    @State private var estimateFailed = false
 
     /// 会影响文件大小的设置拼成一个键：它一变就重新预估
     private var estimateKey: String {
@@ -203,6 +204,8 @@ struct ExportSheet: View {
                                 Text("原文件 \(bytes(o)) 的 \(Int((Double(n) / Double(o) * 100).rounded()))%")
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                             }
+                        } else if estimateFailed {
+                            Text("无法估算文件大小")
                         } else {
                             ProgressView().controlSize(.small)
                             Text("正在计算文件大小…").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -222,11 +225,12 @@ struct ExportSheet: View {
         .task(id: estimateKey) {
             // 拖滑块时不停地变，等停下来 0.3 秒再真的编码一次，得到的就是实际文件大小
             estimate = nil
+            estimateFailed = false
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled, let src = model.source else { return }
             let p = model.params, cfg = s
             let n = await Task.detached(priority: .userInitiated) { (try? Exporter.encode(src, p, cfg))?.count }.value
-            if !Task.isCancelled { estimate = n }
+            if !Task.isCancelled { estimate = n; estimateFailed = n == nil }
         }
     }
 

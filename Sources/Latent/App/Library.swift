@@ -19,7 +19,6 @@ extension AppModel {
     static func savedRoots() -> [URL] {
         (AppModel.defaults.stringArray(forKey: "library.roots") ?? [])
             .map { dir(URL(fileURLWithPath: $0)) }
-            .filter { isDirectory($0) }
     }
 
     static func savedThumbSize() -> Double {
@@ -34,11 +33,12 @@ extension AppModel {
     // MARK: - 文件夹
 
     func restoreLibrary() {
+        guard currentFolder == nil else { return }
         if let p = AppModel.defaults.string(forKey: "library.current") {
             let u = AppModel.dir(URL(fileURLWithPath: p))
             if AppModel.isDirectory(u), root(of: u) != nil { openFolder(u) }
         }
-        if currentFolder == nil, let r = roots.first { openFolder(r) }
+        if currentFolder == nil, let r = roots.first(where: AppModel.isDirectory) { openFolder(r) }
     }
 
     /// 这个文件夹属于图库里的哪个根文件夹
@@ -67,7 +67,7 @@ extension AppModel {
 
     func removeRoot(_ url: URL) {
         if let f = currentFolder, f.path == url.path || f.path.hasPrefix(url.path + "/") {
-            closePhoto()
+            guard closePhoto() else { return }
             currentFolder = nil
             items = []
             thumbnails = [:]
@@ -88,7 +88,9 @@ extension AppModel {
 
     func openFolder(_ url: URL) {
         let u = AppModel.dir(url)
-        if let c = currentURL, AppModel.dir(c.deletingLastPathComponent()) != u { closePhoto() } else { persist() }
+        if let c = currentURL, AppModel.dir(c.deletingLastPathComponent()) != u {
+            guard closePhoto() else { return }
+        } else if !persist() { return }
         currentFolder = u
         AppModel.defaults.set(u.path, forKey: "library.current")
         items = photos(in: u)
@@ -99,9 +101,11 @@ extension AppModel {
         browsing = true
     }
 
-    func closePhoto() {
-        persist()
+    @discardableResult
+    func closePhoto() -> Bool {
+        guard persist() else { return false }
         docToken += 1
+        subjectBusy = false
         source = nil
         currentURL = nil
         scopes = nil
@@ -110,6 +114,7 @@ extension AppModel {
         selectedMask = nil
         selectedSpot = nil
         redraw()
+        return true
     }
 
     /// 在图库网格和编辑界面之间切换
@@ -163,11 +168,11 @@ extension AppModel {
         if let f = currentFolder {
             if AppModel.isDirectory(f) { items = photos(in: f) } else { removeMissingFolder(f) }
         }
-        roots = roots.filter { AppModel.isDirectory($0) }
     }
 
     private func removeMissingFolder(_ f: URL) {
-        closePhoto(); currentFolder = nil; items = []
+        guard closePhoto() else { return }
+        currentFolder = nil; items = []
     }
 
     func createSubfolder(named name: String, in parent: URL) {
@@ -197,11 +202,9 @@ extension AppModel {
                 problem = "「\(dest.lastPathComponent)」里已有同名文件 \(u.lastPathComponent)"
                 continue
             }
-            if u == currentURL { closePhoto() }
-            let edits = EditStore.load(u)
+            if u == currentURL, !closePhoto() { return }
             do {
-                try FileManager.default.moveItem(at: u, to: target)
-                if let e = edits { EditStore.save(target, e); EditStore.remove(u) }
+                try EditStore.movePhoto(u, to: target)
                 items.removeAll { $0 == u }
                 thumbnails[u] = nil
                 moved += 1
@@ -224,7 +227,7 @@ extension AppModel {
     func trash(_ url: URL) {
         let wasCurrent = url == currentURL
         let index = items.firstIndex(of: url)
-        if wasCurrent { persist() }
+        if wasCurrent, !persist() { return }
         do { try FileManager.default.trashItem(at: url, resultingItemURL: nil) } catch {
             flash("无法移到废纸篓：\(error.localizedDescription)")
             return
@@ -283,6 +286,7 @@ extension AppModel {
     static func renderThumb(_ src: PhotoSource, _ params: EditParameters) -> NSImage? {
         var p = params
         if !src.isRAW { p.raw = src.defaultParams.raw }
+        guard src.prepareMasks(p) else { return nil }
         let out = Renderer.shared.render(src, p, quality: .thumb)
         guard let cg = Renderer.shared.cgImage(out, maxEdge: 480) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))

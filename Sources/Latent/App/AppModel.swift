@@ -24,10 +24,10 @@ enum Tool: String, CaseIterable, Identifiable {
     }
 }
 
-struct HistoryEntry: Identifiable {
-    let id = UUID()
+struct HistoryEntry: Identifiable, Codable {
+    var id = UUID()
     let label: String
-    let params: EditParameters
+    var params: EditParameters
 }
 
 /// 画面坐标换算：归一化输出坐标 ↔ 视图坐标（点，左上角为原点）
@@ -112,6 +112,7 @@ final class AppModel {
     }
     var history: [HistoryEntry] = []
     var historyIndex = 0
+    @ObservationIgnored private var historyDirty = false
 
     // MARK: 视图状态
     var tool = Tool.adjust {
@@ -199,12 +200,20 @@ final class AppModel {
 
     func select(_ url: URL) {
         if url == currentURL, source != nil { browsing = false; focusCanvas(); return }
-        persist()
+        guard persist() else { return }
         guard let src = PhotoSource(url: url) else {
             flash("无法打开 \(url.lastPathComponent)")
             return
         }
+        let document: EditDocument
+        do {
+            document = try EditStore.open(url, source: src)
+        } catch {
+            flash("无法读取编辑记录：\(error.localizedDescription)")
+            return
+        }
         docToken += 1
+        subjectBusy = false
         source = src
         currentURL = url
         selectedMask = nil
@@ -212,12 +221,11 @@ final class AppModel {
         zoom = nil
         center = CGPoint(x: 0.5, y: 0.5)
         scopes = nil
-        var p = EditStore.load(url) ?? src.defaultParams
-        if !src.isRAW { p.raw = src.defaultParams.raw }
-        params = p
-        history = [HistoryEntry(label: "打开", params: p)]
-        historyIndex = 0
-        if p.masks.contains(where: { $0.kind == .subject }) { detectSubject() }
+        history = document.history
+        historyIndex = document.historyIndex
+        params = history[historyIndex].params
+        historyDirty = false
+        if params.masks.contains(where: { $0.kind == .subject }) { detectSubject() }
         browsing = false
         focusCanvas()
     }
@@ -228,10 +236,21 @@ final class AppModel {
         if items.indices.contains(j) { select(items[j]) }
     }
 
-    func persist() {
-        guard let u = currentURL, let src = source else { return }
-        if params == src.defaultParams { EditStore.remove(u) } else { EditStore.save(u, params) }
+    @discardableResult
+    func persist() -> Bool {
+        guard let u = currentURL, let src = source, history.indices.contains(historyIndex) else { return true }
+        if history[historyIndex].params != params { recordStep("调整") }
+        if historyDirty {
+            do {
+                try EditStore.save(u, EditDocument(history: history, historyIndex: historyIndex))
+                historyDirty = false
+            } catch {
+                flash("编辑记录保存失败：\(error.localizedDescription)")
+                return false
+            }
+        }
         if thumbDirty { thumbDirty = false; refreshThumb(u, src, params) }
+        return true
     }
 
     func flash(_ text: String) {
@@ -247,12 +266,17 @@ final class AppModel {
     func commit(_ label: String) {
         guard source != nil, !history.isEmpty else { return }
         if history[historyIndex].params == params { return }
+        recordStep(label)
+        persist()
+    }
+
+    private func recordStep(_ label: String) {
         history.removeSubrange((historyIndex + 1)...)
         history.append(HistoryEntry(label: label, params: params))
         if history.count > 200 { history.removeFirst(history.count - 200) }
         historyIndex = history.count - 1
         thumbDirty = true
-        persist()
+        historyDirty = true
     }
 
     var canUndo: Bool { historyIndex > 0 }
@@ -263,6 +287,8 @@ final class AppModel {
         historyIndex = index
         params = history[index].params
         fixSelection()
+        if params.masks.contains(where: { $0.kind == .subject }) { detectSubject() }
+        historyDirty = true
         thumbDirty = true
         persist()
     }
@@ -296,10 +322,21 @@ final class AppModel {
     func pasteEdits(to url: URL) {
         guard let c = clipboard else { return }
         if url == currentURL { pasteEdits(); return }
-        var p = EditStore.load(url) ?? EditParameters()
-        p.adoptLook(from: c)
-        EditStore.save(url, p)
-        flash("已粘贴到 \(url.lastPathComponent)")
+        guard let src = PhotoSource(url: url) else { flash("无法打开 \(url.lastPathComponent)"); return }
+        do {
+            var doc = try EditStore.open(url, source: src)
+            var p = doc.history[doc.historyIndex].params
+            p.adoptLook(from: c)
+            if p != doc.history[doc.historyIndex].params {
+                doc.history.removeSubrange((doc.historyIndex + 1)...)
+                doc.history.append(HistoryEntry(label: "粘贴调整", params: p))
+                doc.history = Array(doc.history.suffix(200))
+                doc.historyIndex = doc.history.count - 1
+                try EditStore.save(url, doc)
+                refreshThumb(url, src, p)
+            }
+            flash("已粘贴到 \(url.lastPathComponent)")
+        } catch { flash("无法粘贴调整：\(error.localizedDescription)") }
     }
 
     // MARK: - 示波器
@@ -438,6 +475,7 @@ final class AppModel {
         DispatchQueue.global(qos: .userInitiated).async {
             let ok = src.detectSubject()
             DispatchQueue.main.async {
+                guard self.source === src else { return }
                 self.subjectBusy = false
                 if !ok { self.flash("这张照片里没有识别到明显的主体") }
                 self.redraw(); self.scheduleScopes()
@@ -475,7 +513,8 @@ final class AppModel {
     }
 
     func exportAll(_ settings: ExportSettings, toFolder dir: URL) {
-        persist()
+        guard persist() else { return }
+        guard !settings.suffix.contains("/") else { flash("文件名后缀不能包含 /"); return }
         let list = items
         let current = currentURL
         let currentParams = params
@@ -485,10 +524,11 @@ final class AppModel {
             for (i, u) in list.enumerated() {
                 autoreleasepool {
                     if let src = PhotoSource(url: u) {
-                        var p = u == current ? currentParams : (EditStore.load(u) ?? src.defaultParams)
-                        if !src.isRAW { p.raw = src.defaultParams.raw }
-                        let name = u.deletingPathExtension().lastPathComponent + settings.suffix + "." + settings.format.ext
-                        do { try Exporter.export(src, p, settings, to: dir.appendingPathComponent(name)); done += 1 } catch { failed += 1 }
+                        do {
+                            let p = try u == current ? currentParams : EditStore.open(u, source: src).current
+                            try Exporter.exportUnique(src, p, settings, in: dir)
+                            done += 1
+                        } catch { failed += 1 }
                     } else { failed += 1 }
                 }
                 DispatchQueue.main.async { self.exportProgress = Double(i + 1) / Double(list.count) }

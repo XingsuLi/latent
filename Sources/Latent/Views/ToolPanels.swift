@@ -167,7 +167,8 @@ struct MaskPanel: View {
                     let m = model.params.masks[i]
                     PanelSection("范围") { shapeControls(m) }
                     PanelSection("局部调整", modified: m.adj != LocalAdjust(), onReset: {
-                        model.params.masks[i].adj = LocalAdjust(); model.commit("重置局部调整")
+                        guard let current = model.params.masks.firstIndex(where: { $0.id == m.id }) else { return }
+                        model.params.masks[current].adj = LocalAdjust(); model.commit("重置局部调整")
                     }) {
                         MSlider("曝光", \.adj.exposure, -4...4, scale: 1, digits: 2, suffix: " EV")
                         MSlider("对比度", \.adj.contrast)
