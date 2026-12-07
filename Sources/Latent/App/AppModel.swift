@@ -105,7 +105,11 @@ final class AppModel {
 
     // MARK: 当前照片
     var source: PhotoSource?
-    var params = EditParameters() { didSet { redraw(); scheduleScopes() } }
+    var params = EditParameters() { didSet { redraw(); if !deferScopes { scheduleScopes() } } }
+    /// 拖动裁剪框期间为 true：直方图等示波器先不算，松手后再算一次。
+    @ObservationIgnored var deferScopes = false {
+        didSet { if oldValue && !deferScopes { scheduleScopes() } }
+    }
     var history: [HistoryEntry] = []
     var historyIndex = 0
 

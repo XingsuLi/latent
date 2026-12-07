@@ -28,10 +28,11 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
         case brush(Int)
         case spot(Int, source: Bool, grab: CGPoint)
     }
-    private var drag = Drag.none
+    private var drag = Drag.none {
+        didSet { if case .crop = drag { model.deferScopes = true } else { model.deferScopes = false } }
+    }
     private var holdWork: DispatchWorkItem?
     private var pressPt = CGPoint.zero
-
     init(model: AppModel) {
         self.model = model
         let r = Renderer.shared
@@ -321,7 +322,32 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
         return nil
     }
 
+    /// 鼠标拖到了画面外时，不是整步作废（那样裁剪框会原地不动，手感像卡住），
+    /// 而是走到还放得下的最远处；移动整个框时再沿着边继续滑。
     private func updateCrop(_ h: CropHandle, _ s: CGRect, _ g0: GeometryParams, _ d: CGPoint, _ size: CGSize) {
+        func fit(_ v: CGPoint) -> GeometryParams? {
+            let g = cropGeometry(h, s, g0, v, size)
+            return g.cropFits(size) ? g : nil
+        }
+        /// 从 a（放得下）朝 b 走，返回放得下的最远点
+        func reach(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
+            if fit(b) != nil { return b }
+            var lo: CGFloat = 0, hi: CGFloat = 1
+            for _ in 0..<14 {
+                let m = (lo + hi) / 2
+                if fit(CGPoint(x: a.x + (b.x - a.x) * m, y: a.y + (b.y - a.y) * m)) != nil { lo = m } else { hi = m }
+            }
+            return CGPoint(x: a.x + (b.x - a.x) * lo, y: a.y + (b.y - a.y) * lo)
+        }
+        var v = reach(.zero, d)
+        if h == .move {
+            v = reach(v, CGPoint(x: d.x, y: v.y))
+            v = reach(v, CGPoint(x: v.x, y: d.y))
+        }
+        if let g = fit(v), g != model.params.geometry { model.params.geometry = g }
+    }
+
+    private func cropGeometry(_ h: CropHandle, _ s: CGRect, _ g0: GeometryParams, _ d: CGPoint, _ size: CGSize) -> GeometryParams {
         let minSide: CGFloat = 32
         var x0 = s.minX, y0 = s.minY, x1 = s.maxX, y1 = s.maxY
         switch h {
@@ -367,7 +393,7 @@ final class CanvasNSView: MTKView, MTKViewDelegate {
         let c = res.preToDisplay.inverse.apply(CGPoint(x: rect.midX, y: rect.midY))
         g.cropCenter = CGPoint(x: c.x / res.preSize.width, y: c.y / res.preSize.height)
         g.cropSize = CGSize(width: rect.width / res.preSize.width, height: rect.height / res.preSize.height)
-        if g.cropFits(size) { model.params.geometry = g }
+        return g
     }
 
     // MARK: 自动化测试
