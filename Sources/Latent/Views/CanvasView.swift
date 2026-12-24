@@ -41,7 +41,7 @@ final class CanvasNSView: NSView {
     required init(coder: NSCoder) { fatalError() }
 
     override var acceptsFirstResponder: Bool { true }
-    private let debugDraw = ProcessInfo.processInfo.environment["LATENT_DEBUG"] != nil
+    private let debugDraw = AppModel.debug
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidMoveToWindow() {
@@ -80,6 +80,8 @@ final class CanvasNSView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext, bounds.width > 1, bounds.height > 1 else { return }
         if debugDraw { NSLog("draw tool=\(model.tool.rawValue) zoom=\(String(describing: model.zoom)) exp=\(model.params.light.exposure) orig=\(model.showOriginal)") }
+        let t0 = Date()
+        defer { if debugDraw { NSLog("draw took \(Int(Date().timeIntervalSince(t0) * 1000)) ms source=\(model.source != nil)") } }
         let px = convertToBacking(bounds).integral.size
         let full = CGRect(origin: .zero, size: px)
         let bs = px.width / max(bounds.width, 1)
@@ -104,6 +106,17 @@ final class CanvasNSView: NSView {
                                   width: pane.clip.width * bs, height: pane.clip.height * bs)
                 frame = img.cropped(to: clip).composited(over: frame)
             }
+        }
+
+        if model.source == nil, let p = model.placeholder {
+            // RAW 还在后台解码：先画预览，位置与解码完成后"适应窗口"的画面一致
+            let w = CGFloat(p.width), h = CGFloat(p.height)
+            let k = min(bounds.width / w, bounds.height / h) * model.fitPadding
+            context.setFillColor(red: 0.09, green: 0.09, blue: 0.095, alpha: 1)
+            context.fill(bounds)
+            context.interpolationQuality = .high
+            context.draw(p, in: CGRect(x: bounds.midX - w * k / 2, y: bounds.midY - h * k / 2, width: w * k, height: h * k))
+            return
         }
 
         if let image = r.context.createCGImage(frame, from: full, format: .RGBA8, colorSpace: r.displayP3) {
@@ -426,7 +439,7 @@ final class CanvasNSView: NSView {
 
     override func keyDown(with e: NSEvent) {
         if e.modifierFlags.intersection([.command, .control, .option]).isEmpty == false { super.keyDown(with: e); return }
-        if model.browsing || model.source == nil {           // 图库网格盖在上面时，只响应“回到编辑”
+        if model.browsing || !model.isOpen {           // 图库网格盖在上面时，只响应“回到编辑”
             if [36, 53].contains(e.keyCode) || e.charactersIgnoringModifiers?.lowercased() == "g" { model.toggleLibrary() }
             return
         }

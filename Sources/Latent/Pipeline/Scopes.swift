@@ -224,9 +224,7 @@ enum EditStore {
     }()
 
     private static func file(for url: URL) -> URL {
-        var h: UInt64 = 14695981039346656037   // FNV-1a
-        for b in url.standardizedFileURL.path.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
-        return dir.appendingPathComponent("Edits/\(String(h, radix: 16)).json")
+        dir.appendingPathComponent("Edits/\(String(fnv1a(url.standardizedFileURL.path.utf8), radix: 16)).json")
     }
 
     private static func read(_ url: URL) throws -> EditDocument? {

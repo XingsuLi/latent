@@ -17,7 +17,7 @@ struct AdjustPanel: View {
                 DetailSection()
                 EffectsSection()
                 OpticsSection()
-                if model.source?.isRAW == true { RawSection() }
+                if model.panelSource?.isRAW == true { RawSection() }
                 LUTSection()
             }
         }
@@ -52,7 +52,7 @@ struct ColorSection: View {
             model.params.color = ColorParams(); model.commit("重置色彩")
         }) {
             PSlider("色温", \.color.temperature, gradient: [Color(red: 0.25, green: 0.5, blue: 1), .white, Color(red: 1, green: 0.75, blue: 0.2)])
-            if let src = model.source, src.isRAW {
+            if let src = model.panelSource, src.isRAW {
                 Hint("RAW 白平衡：\(Int(src.kelvin(for: model.params.color.temperature))) K（拍摄时 \(Int(src.asShotTemp)) K）")
             }
             PSlider("色调", \.color.tint, gradient: [Color(red: 0.3, green: 0.85, blue: 0.35), .white, Color(red: 0.95, green: 0.3, blue: 0.9)])
@@ -360,8 +360,8 @@ struct OpticsSection: View {
 struct RawSection: View {
     @Environment(AppModel.self) private var model
     var body: some View {
-        let sup = model.source?.rawSupport ?? RawSupport()
-        let def = model.source?.defaultParams.raw ?? RawParams()
+        let sup = model.panelSource?.rawSupport ?? RawSupport()
+        let def = model.panelSource?.defaultParams.raw ?? RawParams()
         PanelSection("RAW 解码", modified: model.params.raw != def, onReset: {
             model.params.raw = def; model.commit("重置 RAW 解码")
         }) {

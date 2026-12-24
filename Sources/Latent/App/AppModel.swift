@@ -104,7 +104,14 @@ final class AppModel {
     var currentURL: URL?
 
     // MARK: 当前照片
+    /// 解码完成、可以编辑的照片。刚点开、RAW 还在后台解码时为 nil，此时 opening 为 true、画布先显示 placeholder。
     var source: PhotoSource?
+    var opening = false
+    @ObservationIgnored var placeholder: CGImage? { didSet { redraw() } }
+    @ObservationIgnored var lastSource: PhotoSource?
+    var isOpen: Bool { source != nil || opening }
+    /// 参数面板用来决定显示哪些控件：解码期间沿用上一张的，免得面板来回跳
+    var panelSource: PhotoSource? { source ?? (opening ? lastSource : nil) }
     var params = EditParameters() { didSet { redraw(); if !deferScopes { scheduleScopes() } } }
     /// 拖动裁剪框期间为 true：直方图等示波器先不算，松手后再算一次。
     @ObservationIgnored var deferScopes = false {
@@ -157,13 +164,25 @@ final class AppModel {
     @ObservationIgnored var kidsCache: [URL: [URL]] = [:]
     @ObservationIgnored var countCache: [URL: Int] = [:]
     @ObservationIgnored var thumbPending: Set<URL> = []
+    @ObservationIgnored let thumbWaiting = LatestFirst<URL>()
     @ObservationIgnored var thumbDirty = false
+    /// 用户正等着看，优先级和打开照片一样：.utility 会被系统限制读盘速度，在 SD 卡上会被大文件挤得几乎不动
     @ObservationIgnored let thumbQueue: OperationQueue = {
-        let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .utility; return q
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .userInitiated; return q
     }()
     @ObservationIgnored let renderQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.qualityOfService = .utility; return q
     }()
+
+    /// 打开照片用。留两个位置：上一张若正停在无法中断的解码里，不会挡住下一张的预览
+    @ObservationIgnored private let openQueue: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 2; q.qualityOfService = .userInitiated; return q
+    }()
+    @ObservationIgnored private let prefetchQueue: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.qualityOfService = .background; return q
+    }()
+
+    static let debug = ProcessInfo.processInfo.environment["LATENT_DEBUG"] != nil
 
     func redraw() { canvas?.needsDisplay = true }
 
@@ -199,35 +218,101 @@ final class AppModel {
     }
 
     func select(_ url: URL) {
-        if url == currentURL, source != nil { browsing = false; focusCanvas(); return }
+        if url == currentURL, isOpen { browsing = false; focusCanvas(); return }
         guard persist() else { return }
-        guard let src = PhotoSource(url: url) else {
-            flash("无法打开 \(url.lastPathComponent)")
-            return
-        }
-        let document: EditDocument
-        do {
-            document = try EditStore.open(url, source: src)
-        } catch {
-            flash("无法读取编辑记录：\(error.localizedDescription)")
-            return
-        }
-        docToken += 1
+        let from = currentURL.flatMap { items.firstIndex(of: $0) }, to = items.firstIndex(of: url)
+        cancelLoading()
         subjectBusy = false
-        source = src
+        source = nil
+        opening = true
         currentURL = url
+        placeholder = thumbnails[url]?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         selectedMask = nil
         selectedSpot = nil
         zoom = nil
         center = CGPoint(x: 0.5, y: 0.5)
         scopes = nil
+        history = []
+        historyIndex = 0
+        params = EditStore.load(url) ?? lastSource?.defaultParams ?? EditParameters()   // 面板先显示这张的数值
+        browsing = false
+        focusCanvas()
+        load(url, token: docToken, forward: (to ?? 0) >= (from ?? 0))
+    }
+
+    /// 作废正在进行的载入和预读，它们之后送回来的结果会因为 docToken 对不上而被丢弃
+    func cancelLoading() {
+        docToken += 1
+        openQueue.cancelAllOperations()
+        prefetchQueue.cancelAllOperations()
+    }
+
+    /// 后台：先送出一张能马上看的预览，再读文件、解码 RAW，都好了才换成可编辑的照片
+    private func load(_ url: URL, token: Int, forward: Bool) {
+        let onMain: (@escaping () -> Void) -> Void = { work in
+            DispatchQueue.main.async { if self.docToken == token { work() } }
+        }
+        let t0 = Date()
+        let log: (String) -> Void = { what in
+            if AppModel.debug { NSLog("open \(url.lastPathComponent) \(what): \(Int(Date().timeIntervalSince(t0) * 1000)) ms") }
+        }
+        let op = BlockOperation()
+        op.addExecutionBlock { [unowned op] in
+            // 编辑过的照片不能用相机预览（那是没改过的样子），用缓存的缩略图顶一下
+            let edits = EditStore.load(url)
+            let preview = edits == nil
+                ? EmbeddedPreview.image(url, maxEdge: PhotoSource.proxyLongEdge, minEdge: 1000)
+                : ThumbCache.stamp(url, edits).flatMap { ThumbCache.load(url, $0) }
+            if let preview { onMain { self.placeholder = preview; log("preview \(preview.width)x\(preview.height)") } }
+
+            guard FileWarmer.read(url, cancelled: { op.isCancelled }) else { log("cancelled"); return }
+            guard let src = PhotoSource(url: url) else {
+                onMain { self.failOpening("无法打开 \(url.lastPathComponent)") }
+                return
+            }
+            do {
+                let doc = try EditStore.open(url, source: src)
+                // 在这里先完整渲染一遍，主线程第一次绘制时就能用上 Core Image 的中间缓存
+                let out = Renderer.shared.render(src, doc.current, quality: .proxy)
+                _ = Renderer.shared.context.createCGImage(out.image, from: out.image.extent, format: .RGBA8, colorSpace: Renderer.shared.displayP3)
+                onMain { self.finishOpening(url, src, doc, forward: forward); log("ready") }
+            } catch {
+                onMain { self.failOpening("无法读取编辑记录：\(error.localizedDescription)") }
+            }
+        }
+        openQueue.addOperation(op)
+    }
+
+    private func finishOpening(_ url: URL, _ src: PhotoSource, _ document: EditDocument, forward: Bool) {
+        source = src
+        lastSource = src
+        opening = false
+        placeholder = nil
         history = document.history
         historyIndex = document.historyIndex
         params = history[historyIndex].params
         historyDirty = false
         if params.masks.contains(where: { $0.kind == .subject }) { detectSubject() }
-        browsing = false
-        focusCanvas()
+        prefetchNeighbors(of: url, forward: forward)
+    }
+
+    private func failOpening(_ message: String) {
+        closePhoto()
+        browsing = true
+        flash(message)
+    }
+
+    /// 趁用户在看这一张，把前后两张读进系统文件缓存（先读翻页方向上的那张）
+    private func prefetchNeighbors(of url: URL, forward: Bool) {
+        guard let i = items.firstIndex(of: url) else { return }
+        for j in forward ? [i + 1, i - 1] : [i - 1, i + 1] where items.indices.contains(j) {
+            let u = items[j], op = BlockOperation()
+            op.addExecutionBlock { [unowned op] in
+                self.thumbQueue.waitUntilAllOperationsAreFinished()     // 预读最不着急，先让缩略图出来
+                _ = FileWarmer.read(u) { op.isCancelled }
+            }
+            prefetchQueue.addOperation(op)
+        }
     }
 
     func selectNeighbor(_ delta: Int) {
@@ -321,7 +406,10 @@ final class AppModel {
 
     func pasteEdits(to url: URL) {
         guard let c = clipboard else { return }
-        if url == currentURL { pasteEdits(); return }
+        if url == currentURL {
+            if source == nil { flash("照片还在载入，请稍候再粘贴") } else { pasteEdits() }
+            return
+        }
         guard let src = PhotoSource(url: url) else { flash("无法打开 \(url.lastPathComponent)"); return }
         do {
             var doc = try EditStore.open(url, source: src)
@@ -372,10 +460,11 @@ final class AppModel {
         return [Pane(rect: full, clip: full, original: showOriginal)]
     }
 
+    var fitPadding: CGFloat { tool == .crop ? 0.84 : 0.95 }
+
     func fitZoom(_ pane: CGRect) -> CGFloat {
         let o = outSize
-        let pad: CGFloat = tool == .crop ? 0.84 : 0.95
-        return max(min(pane.width / o.width, pane.height / o.height) * pad, 1e-4)
+        return max(min(pane.width / o.width, pane.height / o.height) * fitPadding, 1e-4)
     }
 
     func viewport(_ pane: CGRect) -> Viewport {
@@ -516,7 +605,7 @@ final class AppModel {
         guard persist() else { return }
         guard !settings.suffix.contains("/") else { flash("文件名后缀不能包含 /"); return }
         let list = items
-        let current = currentURL
+        let current = source == nil ? nil : currentURL     // 还在载入的照片，参数以存盘的为准
         let currentParams = params
         exportProgress = 0
         DispatchQueue.global(qos: .userInitiated).async {

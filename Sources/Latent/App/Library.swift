@@ -104,9 +104,12 @@ extension AppModel {
     @discardableResult
     func closePhoto() -> Bool {
         guard persist() else { return false }
-        docToken += 1
+        cancelLoading()
         subjectBusy = false
         source = nil
+        lastSource = nil
+        placeholder = nil
+        opening = false
         currentURL = nil
         scopes = nil
         history = []
@@ -120,7 +123,7 @@ extension AppModel {
     /// 在图库网格和编辑界面之间切换
     func toggleLibrary() {
         if browsing {
-            if source != nil { browsing = false; focusCanvas() }
+            if isOpen { browsing = false; focusCanvas() }
         } else {
             persist()
             browsing = true
@@ -251,44 +254,60 @@ extension AppModel {
     func loadThumbnail(_ url: URL) {
         guard thumbnails[url] == nil, !thumbPending.contains(url) else { return }
         thumbPending.insert(url)
-        let finish: (NSImage?) -> Void = { img in
+        thumbWaiting.push(url)
+        thumbQueue.addOperation {       // 每个任务取当时最新的一张，不一定是提交它的那张
+            if let next = self.thumbWaiting.pop() { self.makeThumbnail(next) }
+        }
+    }
+
+    /// 在后台线程调用
+    private func makeThumbnail(_ url: URL) {
+        let finish: (CGImage?) -> Void = { cg in
             DispatchQueue.main.async {
                 self.thumbPending.remove(url)
-                if let img, self.items.contains(url) { self.thumbnails[url] = img }
+                if let cg, self.items.contains(url) { self.thumbnails[url] = AppModel.nsImage(cg) }
             }
         }
-        if let p = EditStore.load(url) {
-            renderQueue.addOperation {
-                let img = PhotoSource(url: url).flatMap { AppModel.renderThumb($0, p) }
-                finish(img ?? AppModel.plainThumb(url))
-            }
-        } else {
-            thumbQueue.addOperation { finish(AppModel.plainThumb(url)) }
+        let p = EditStore.load(url)
+        let stamp = ThumbCache.stamp(url, p)
+        if let stamp, let cg = ThumbCache.load(url, stamp) { finish(cg); return }
+        let keep: (CGImage?) -> Void = { cg in
+            finish(cg)
+            if let stamp, let cg { ThumbCache.save(url, stamp, cg) }
+        }
+        guard let p else { keep(AppModel.plainThumb(url)); return }
+        renderQueue.addOperation {
+            if let cg = PhotoSource(url: url).flatMap({ AppModel.renderThumb($0, p) }) { keep(cg) }
+            else { finish(AppModel.plainThumb(url)) }       // 没渲染成功的替代品不存盘，下次再试
         }
     }
 
     func refreshThumb(_ url: URL, _ src: PhotoSource, _ p: EditParameters) {
         renderQueue.addOperation {
-            guard let img = AppModel.renderThumb(src, p) else { return }
-            DispatchQueue.main.async { if self.items.contains(url) { self.thumbnails[url] = img } }
+            guard let cg = AppModel.renderThumb(src, p) else { return }
+            DispatchQueue.main.async { if self.items.contains(url) { self.thumbnails[url] = AppModel.nsImage(cg) } }
+            if let stamp = ThumbCache.stamp(url, p) { ThumbCache.save(url, stamp, cg) }
         }
     }
 
-    static func plainThumb(_ url: URL) -> NSImage? {
+    static func nsImage(_ cg: CGImage) -> NSImage { NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)) }
+
+    /// 没编辑过的照片：RAW 优先用相机内嵌的预览，其余格式（以及没有合适预览的 RAW）解码原图
+    static func plainThumb(_ url: URL) -> CGImage? {
+        if let cg = EmbeddedPreview.image(url, maxEdge: 480, minEdge: 320) { return cg }
         guard let s = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(s, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: 480] as CFDictionary) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        return cg
     }
 
-    static func renderThumb(_ src: PhotoSource, _ params: EditParameters) -> NSImage? {
+    static func renderThumb(_ src: PhotoSource, _ params: EditParameters) -> CGImage? {
         var p = params
         if !src.isRAW { p.raw = src.defaultParams.raw }
         guard src.prepareMasks(p) else { return nil }
         let out = Renderer.shared.render(src, p, quality: .thumb)
-        guard let cg = Renderer.shared.cgImage(out, maxEdge: 480) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        return Renderer.shared.cgImage(out, maxEdge: 480)
     }
 }

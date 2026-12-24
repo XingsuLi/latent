@@ -6,7 +6,7 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("sidebar.visible") private var showSidebar = true
 
-    private var editing: Bool { !model.browsing && model.source != nil }
+    private var editing: Bool { !model.browsing && model.isOpen }
 
     var body: some View {
         @Bindable var model = model
@@ -31,7 +31,7 @@ struct ContentView: View {
             }
             if editing {
                 Rectangle().fill(Theme.line).frame(width: 1)
-                RightSidebar()
+                RightSidebar().allowsHitTesting(model.source != nil)     // 解码完成前不能调整
             }
         }
         .frame(minWidth: 1080, minHeight: 640)
@@ -77,7 +77,7 @@ struct ContentView: View {
         ToolbarItemGroup(placement: .navigation) {
             Button { showSidebar.toggle() } label: { Label("文件夹", systemImage: "sidebar.left") }
                 .help("显示或隐藏文件夹栏")
-            if model.source != nil {     // 没有打开照片时不显示，免得出现一个点不了的按钮
+            if model.isOpen {     // 没有打开照片时不显示，免得出现一个点不了的按钮
                 Button { model.toggleLibrary() } label: {
                     Label(editing ? "图库" : "继续编辑", systemImage: editing ? "square.grid.2x2" : "slider.horizontal.3")
                 }
@@ -91,7 +91,7 @@ struct ContentView: View {
             Button { model.redo() } label: { Label("重做", systemImage: "arrow.uturn.forward") }
                 .disabled(!editing || !model.canRedo).help("重做  ⇧⌘Z")
             Button { model.resetAll() } label: { Label("重置", systemImage: "arrow.counterclockwise") }
-                .disabled(!editing).help("全部重置  ⇧⌘R")
+                .disabled(!editing || model.source == nil).help("全部重置  ⇧⌘R")
             Button { model.showExport = true } label: { Label("导出", systemImage: "square.and.arrow.up") }
                 .disabled(model.source == nil).help("导出  ⌘E")
         }
@@ -202,6 +202,7 @@ struct CanvasBar: View {
             if let u = model.currentURL, let i = model.items.firstIndex(of: u) {
                 Text(u.lastPathComponent).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Text("\(i + 1) / \(model.items.count)").font(.system(size: 10).monospacedDigit()).foregroundStyle(.tertiary).fixedSize()
+                if model.opening { ProgressView().controlSize(.mini).help("正在解码，完成后即可编辑") }
             }
             Spacer(minLength: 12)
             Group {
@@ -215,7 +216,7 @@ struct CanvasBar: View {
                 .help("预览模式：峰值对焦、伪色曝光、单通道等")
                 Toggle(isOn: $model.clipWarning) { Label("溢出警告", systemImage: "exclamationmark.triangle") }
                     .toggleStyle(.button).help("标出溢出的高光（红）和死黑（蓝）  J")
-                Text("\(model.zoomPercent)%").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                Text(model.source == nil ? "" : "\(model.zoomPercent)%").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: 40, alignment: .trailing)
                 Button("适应") { model.setZoom(percent: nil) }.help("⌘0")
                 Button("100%") { model.setZoom(percent: 100) }.help("⌘1，或双击画面")

@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let a = CommandLine.arguments
         if !a.contains("--script") { NSApp.activate(ignoringOtherApps: true) }   // 跑测试脚本时不抢焦点
         AppModel.shared.restoreLibrary()
+        DispatchQueue.global(qos: .background).async { ThumbCache.prune() }
         // Esc 不管焦点在哪个控件上都交给画布处理（退出当前工具 / 返回图库）；输入框和弹窗除外
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             guard e.keyCode == 53, e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
