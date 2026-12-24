@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "moveto": if let u = m.items.first { m.move([u], to: URL(fileURLWithPath: arg)) }
         case "newfolder": if let f = m.currentFolder { m.createSubfolder(named: arg, in: f) }
         case "drag": (m.canvas as? CanvasNSView)?.simulateDrag(pts)
+        case "cropfree": m.cropFree = true
         case "maskexp": if let k = m.selectedMaskIndex, let v = nums.first { m.params.masks[k].adj.exposure = v; m.commit("蒙版：曝光") }
         case "straighten":
             if let v = nums.first, let s = m.source?.fullSize {

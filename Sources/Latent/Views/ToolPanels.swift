@@ -22,7 +22,7 @@ struct CropPanel: View {
                         }
                     }
                     Button { swapOrientation() } label: { Label("横竖互换", systemImage: "rectangle.portrait.rotate") }
-                        .controlSize(.small).disabled(model.params.geometry.aspect == nil)
+                        .controlSize(.small).disabled(model.cropAspect == nil)
                 }
                 PanelSection("旋转与翻转") {
                     AdjSlider(title: "拉直", value: Binding(get: { model.params.geometry.straighten }, set: { setStraighten($0) }),
@@ -70,10 +70,11 @@ struct CropPanel: View {
     }
 
     private func isCurrent(_ a: Double?) -> Bool {
-        let cur = model.params.geometry.aspect
+        let cur = model.cropAspect
         guard let want = pixelAspect(a) else { return cur == nil }
         guard let cur else { return false }
-        return abs(cur - want) < 0.005 || abs(cur - 1 / want) < 0.005
+        // 容差要小：不少相机的"原始"是 1.4986 这样的值，不能和 3:2 同时亮起
+        return abs(cur - want) < 0.001 || abs(cur - 1 / want) < 0.001
     }
 
     private func setAspect(_ a: Double?) {
@@ -83,13 +84,14 @@ struct CropPanel: View {
         // 竖构图的照片默认给竖向比例
         if let v = r, let raw = a, raw > 0, g0.cropRect.height > g0.cropRect.width { r = 1 / v }
         g.aspect = r
+        model.cropFree = r == nil
         if let r { g.maximizeCrop(s, aspect: r) }
         model.params.geometry = g
         model.commit("宽高比")
     }
 
     private func swapOrientation() {
-        guard let s = model.source?.fullSize, let a = model.params.geometry.aspect else { return }
+        guard let s = model.source?.fullSize, let a = model.cropAspect else { return }
         var g = model.params.geometry
         g.aspect = 1 / a
         g.maximizeCrop(s, aspect: 1 / a)
@@ -106,6 +108,7 @@ struct CropPanel: View {
     }
 
     private func reset() {
+        model.cropFree = false
         model.params.geometry = GeometryParams()
         model.commit("重置裁剪")
     }

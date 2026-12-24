@@ -186,7 +186,9 @@ final class CanvasNSView: NSView {
         switch model.tool {
         case .crop:
             if let g = model.geo, let h = cropHandle(pt, map.vp, g) {
-                return .crop(h, startRect: g.cropRect, startGeo: model.params.geometry, startPt: pt)
+                var start = model.params.geometry
+                if h != .move { start.aspect = model.cropAspect }     // 真的开始拉框了，才把默认比例记到这张照片上
+                return .crop(h, startRect: g.cropRect, startGeo: start, startPt: pt)
             }
         case .mask:
             guard let i = model.selectedMaskIndex else { break }
@@ -348,7 +350,12 @@ final class CanvasNSView: NSView {
             v = reach(v, CGPoint(x: d.x, y: v.y))
             v = reach(v, CGPoint(x: v.x, y: d.y))
         }
-        if let g = fit(v), g != model.params.geometry { model.params.geometry = g }
+        guard let g = fit(v) else { return }
+        // 框没有动（例如从满画面继续往外拉）就什么都不改，免得平白多一条编辑记录
+        let c = model.params.geometry
+        let moved = max(abs(g.cropSize.width - c.cropSize.width), abs(g.cropSize.height - c.cropSize.height),
+                        abs(g.cropCenter.x - c.cropCenter.x), abs(g.cropCenter.y - c.cropCenter.y))
+        if moved * max(size.width, size.height) >= 1 { model.params.geometry = g }     // 不足 1 像素：cropFits 有半像素容差
     }
 
     private func cropGeometry(_ h: CropHandle, _ s: CGRect, _ g0: GeometryParams, _ d: CGPoint, _ size: CGSize) -> GeometryParams {

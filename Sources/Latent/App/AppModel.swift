@@ -124,6 +124,7 @@ final class AppModel {
     // MARK: 视图状态
     var tool = Tool.adjust {
         didSet {
+            cropFree = false
             if (tool == .crop) != (oldValue == .crop) { zoom = nil; center = CGPoint(x: 0.5, y: 0.5) }
             if sidePane != .tools { sidePane = .tools }
             redraw()
@@ -139,6 +140,8 @@ final class AppModel {
     var cursor: CGPoint?
 
     // MARK: 工具状态
+    /// 用户这次裁剪时点了"自由"。换照片或离开裁剪工具后恢复默认（锁定原始比例）
+    var cropFree = false
     var selectedMask: UUID? { didSet { redraw() } }
     var showMaskOverlay = true { didSet { redraw() } }
     var brushSize = 0.05
@@ -223,6 +226,7 @@ final class AppModel {
         let from = currentURL.flatMap { items.firstIndex(of: $0) }, to = items.firstIndex(of: url)
         cancelLoading()
         subjectBusy = false
+        cropFree = false
         source = nil
         opening = true
         currentURL = url
@@ -448,6 +452,15 @@ final class AppModel {
     // MARK: - 几何与视口
 
     var geo: ResolvedGeometry? { source.map { params.geometry.resolve($0.fullSize) } }
+
+    /// 裁剪时实际锁定的宽高比，nil = 自由。没指定过比例、裁剪框也还是原始形状的照片，默认锁定原始比例；
+    /// 已经自由裁剪过的照片保持自由。
+    var cropAspect: Double? {
+        let g = params.geometry
+        if let a = g.aspect { return a }
+        guard !cropFree, abs(g.cropSize.width - g.cropSize.height) < 1e-6, let pre = geo?.preSize else { return nil }
+        return Double(pre.width / pre.height)
+    }
 
     var outSize: CGSize {
         guard let g = geo else { return CGSize(width: 1, height: 1) }
