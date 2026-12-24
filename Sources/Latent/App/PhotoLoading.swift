@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
@@ -111,5 +111,168 @@ enum FileWarmer {
             if Darwin.read(fd, buf, chunk) <= 0 { return true }
         }
         return false
+    }
+}
+
+/// 一张照片在某组编辑参数下、适应窗口时的成品画面。参数没变就直接画它，不用等 GPU 重算。
+struct Snapshot {
+    let source: PhotoSource, params: EditParameters, image: CGImage
+
+    init?(_ src: PhotoSource, _ p: EditParameters) {
+        // 主体识别还没跑完的画面不完整，不能当成品
+        if src.subjectMask == nil, p.masks.contains(where: { $0.enabled && $0.kind == .subject }) { return nil }
+        let out = Renderer.shared.render(src, p, quality: .proxy)
+        guard let cg = Renderer.shared.context.createCGImage(out.image, from: out.image.extent, format: .RGBA8,
+                                                             colorSpace: Renderer.shared.displayP3) else { return nil }
+        (source, params, image) = (src, p, cg)
+    }
+}
+
+/// 后台线程也要读的"用户最近一次操作的时间"
+final class Activity {
+    private var last = Date.distantPast
+    private let lock = NSLock()
+    func touch() { lock.withLock { last = Date() } }
+    func reset() { lock.withLock { last = .distantPast } }
+    func within(_ s: Double) -> Bool { lock.withLock { Date().timeIntervalSince(last) < s } }
+}
+
+/// 已经读完并解码好的照片，打开时可以直接用。只留最近的几张。
+final class ReadyPhotos {
+    private struct Entry { let url: URL, stamp: UInt64, source: PhotoSource; var snapshot: Snapshot? }
+    private let capacity = 6
+    private var entries: [Entry] = []       // 最近用过的在最后
+    private var busy: Set<URL> = []
+    private let cond = NSCondition()
+
+    private func find(_ url: URL, _ stamp: UInt64) -> PhotoSource? {
+        guard let i = entries.firstIndex(where: { $0.url == url }) else { return nil }
+        let e = entries.remove(at: i)
+        guard e.stamp == stamp else { return nil }      // 文件被换过了
+        entries.append(e)
+        return e.source
+    }
+
+    func get(_ url: URL) -> PhotoSource? {
+        guard let stamp = ThumbCache.stamp(url, nil) else { return nil }
+        return cond.withLock { find(url, stamp) }
+    }
+
+    /// 读文件、解码，并按这张照片的编辑参数渲染一遍。在后台线程调用；被取消或打不开时返回 nil。
+    /// 同一张照片若正由别的线程准备，就等它的结果，不重复解码。
+    func prepare(_ url: URL, cancelled: () -> Bool) -> PhotoSource? {
+        let stamp = ThumbCache.stamp(url, nil)
+        cond.lock()
+        while busy.contains(url) { cond.wait() }
+        if let stamp, let s = find(url, stamp) { cond.unlock(); return s }
+        busy.insert(url)
+        cond.unlock()
+        defer { cond.withLock { busy.remove(url); cond.broadcast() } }
+
+        guard FileWarmer.read(url, cancelled: cancelled), !cancelled(), let src = PhotoSource(url: url) else { return nil }
+        let snapshot = Snapshot(src, (try? EditStore.open(url, source: src).current) ?? src.defaultParams)
+        if let stamp {
+            cond.withLock {
+                entries.append(Entry(url: url, stamp: stamp, source: src, snapshot: snapshot))
+                if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
+            }
+        }
+        return src
+    }
+
+    func snapshot(of src: PhotoSource) -> Snapshot? {
+        cond.withLock { entries.first { $0.source === src }?.snapshot }
+    }
+
+    /// 离开一张改过的照片时重做它的成品画面，翻回来就能马上显示。在后台线程调用。
+    func refreshSnapshot(_ src: PhotoSource, _ p: EditParameters) {
+        guard let old = cond.withLock({ entries.first { $0.source === src } }), old.snapshot?.params != p else { return }
+        let new = Snapshot(src, p)
+        cond.withLock { if let i = entries.firstIndex(where: { $0.source === src }) { entries[i].snapshot = new } }
+    }
+
+    func clear() { cond.withLock { entries = [] } }
+}
+
+// MARK: - 提前准备
+
+/// SD 卡的带宽只有一份，先后次序：正在打开的照片 > 眼前的缩略图 > 提前准备。排在后面的主动让路。
+extension AppModel {
+    var isLoadingPhoto: Bool { openQueue.operationCount > 0 }
+
+    /// 在后台线程调用：等正在打开的照片先读完，最多等 limit 秒
+    func yieldToOpening(limit: Double) {
+        let end = Date().addingTimeInterval(limit)
+        while isLoadingPhoto, Date() < end { usleep(20_000) }
+    }
+
+    func cellVisible(_ url: URL, _ on: Bool) {
+        if on { visibleCells.insert(url) } else { visibleCells.remove(url) }
+        schedulePreload(after: 0.5)
+    }
+
+    /// 鼠标停在一张照片上，多半接着就要点它
+    func hover(_ url: URL, _ on: Bool) {
+        if on { hovered = url; schedulePreload(after: 0.08) } else if hovered == url { hovered = nil }
+    }
+
+    func schedulePreload(after delay: Double) {
+        preloadWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.preload() }
+        preloadWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    /// 猜用户接下来会打开哪些照片：最可能的几张直接解码好，其余的先读进系统文件缓存
+    private func preload() {
+        var list: [URL] = [], decode = 0
+        if let h = hovered, h != currentURL || source == nil { list.append(h); decode = 1 }
+        if browsing {
+            list += items.filter(visibleCells.contains)
+        } else if let u = currentURL, let i = items.firstIndex(of: u) {
+            let d = movingForward ? 1 : -1
+            list += [i + d, i + 2 * d, i - d, i + 3 * d, i + 4 * d, i + 5 * d].filter(items.indices.contains).map { items[$0] }
+            decode += 3
+        }
+        prefetchQueue.cancelAllOperations()
+        guard !list.isEmpty else { return }
+        let current = browsing ? nil : source, currentParams = params
+        let op = BlockOperation()
+        op.addExecutionBlock { [unowned op] in
+            let stop: () -> Bool = {
+                while !op.isCancelled, self.isLoadingPhoto || self.thumbQueue.operationCount > 0 || self.renderQueue.operationCount > 0
+                    || self.activity.within(1) { usleep(20_000) }       // 用户正在拖滑块时也别抢 GPU
+                return op.isCancelled
+            }
+            var budget = Int(ProcessInfo.processInfo.physicalMemory / 8)       // 文件缓存占得太多会挤掉别的程序的
+            for (k, u) in list.enumerated() {
+                let size = (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? Int) ?? 0
+                budget -= size
+                if stop() || budget < 0 { return }
+                if k < decode { _ = self.ready.prepare(u, cancelled: stop) } else { _ = FileWarmer.read(u, cancelled: stop) }
+                // 解码别的照片会把当前这张的中间缓存挤掉，重新渲染一遍，免得用户第一次拖滑块时卡一下
+                if k == min(decode, list.count) - 1, !stop(), let current { _ = Snapshot(current, currentParams) }
+            }
+        }
+        prefetchQueue.addOperation(op)
+    }
+
+    /// 内存吃紧时放掉备用的照片；要推出磁盘时停止读取，免得系统提示"磁盘正在使用"
+    func watchSystem() {
+        let m = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        m.setEventHandler { [weak self] in self?.prefetchQueue.cancelAllOperations(); self?.ready.clear() }
+        m.resume()
+        memoryWatch = m
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self else { return }
+            // 正在编辑的照片就在这块盘上：先保存并关掉，否则文件一直占着，推不出去
+            if let v = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL, let u = self.currentURL,
+               u.path.hasPrefix(v.standardizedFileURL.path + "/"), self.closePhoto() { self.browsing = true }
+            self.openQueue.waitUntilAllOperationsAreFinished()
+            self.preloadWork?.cancel()
+            self.prefetchQueue.cancelAllOperations()
+            self.prefetchQueue.waitUntilAllOperationsAreFinished()
+            self.ready.clear()
+        }
     }
 }

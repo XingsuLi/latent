@@ -204,8 +204,9 @@ struct PhotoCell: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { model.select(url) }
-        .onHover { hover = $0 }
-        .onAppear { model.loadThumbnail(url) }
+        .onHover { hover = $0; model.hover(url, $0) }
+        .onAppear { model.loadThumbnail(url); model.cellVisible(url, true) }
+        .onDisappear { model.cellVisible(url, false) }
         .draggable(url)
         .contextMenu { PhotoMenu(url: url) }
     }

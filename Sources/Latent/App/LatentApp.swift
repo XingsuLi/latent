@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 自动化测试入口：Latent --open <路径> --script "tool crop; drag 0,0,0.2,0.2; ..."
         let a = CommandLine.arguments
         if !a.contains("--script") { NSApp.activate(ignoringOtherApps: true) }   // 跑测试脚本时不抢焦点
+        AppModel.shared.watchSystem()
         AppModel.shared.restoreLibrary()
         DispatchQueue.global(qos: .background).async { ThumbCache.prune() }
         // Esc 不管焦点在哪个控件上都交给画布处理（退出当前工具 / 返回图库）；输入框和弹窗除外
@@ -52,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "moveto": if let u = m.items.first { m.move([u], to: URL(fileURLWithPath: arg)) }
         case "newfolder": if let f = m.currentFolder { m.createSubfolder(named: arg, in: f) }
         case "drag": (m.canvas as? CanvasNSView)?.simulateDrag(pts)
+        case "hover": if let i = Int(arg), m.items.indices.contains(i) { m.hover(m.items[i], true) }
         case "cropfree": m.cropFree = true
         case "maskexp": if let k = m.selectedMaskIndex, let v = nums.first { m.params.masks[k].adj.exposure = v; m.commit("蒙版：曝光") }
         case "straighten":

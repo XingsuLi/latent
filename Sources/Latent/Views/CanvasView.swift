@@ -88,6 +88,18 @@ final class CanvasNSView: NSView {
         let r = Renderer.shared
         var frame = CIImage(color: CIColor(red: 0.09, green: 0.09, blue: 0.095)).cropped(to: full)
 
+        // 能直接画的现成画面：RAW 还在解码时是预览；解码好、但参数没动过时是提前渲染的成品
+        if let p = model.source == nil ? model.placeholder : readyFrame() {
+            // 位置与"适应窗口"时正常渲染的画面一致
+            let w = CGFloat(p.width), h = CGFloat(p.height)
+            let k = min(bounds.width / w, bounds.height / h) * model.fitPadding
+            context.setFillColor(red: 0.09, green: 0.09, blue: 0.095, alpha: 1)
+            context.fill(bounds)
+            context.interpolationQuality = .high
+            context.draw(p, in: CGRect(x: bounds.midX - w * k / 2, y: bounds.midY - h * k / 2, width: w * k, height: h * k))
+            return
+        }
+
         if let src = model.source, bounds.width > 1 {
             for pane in model.panes() where pane.clip.width > 0.5 {
                 let vp = model.viewport(pane.rect)
@@ -108,20 +120,18 @@ final class CanvasNSView: NSView {
             }
         }
 
-        if model.source == nil, let p = model.placeholder {
-            // RAW 还在后台解码：先画预览，位置与解码完成后"适应窗口"的画面一致
-            let w = CGFloat(p.width), h = CGFloat(p.height)
-            let k = min(bounds.width / w, bounds.height / h) * model.fitPadding
-            context.setFillColor(red: 0.09, green: 0.09, blue: 0.095, alpha: 1)
-            context.fill(bounds)
-            context.interpolationQuality = .high
-            context.draw(p, in: CGRect(x: bounds.midX - w * k / 2, y: bounds.midY - h * k / 2, width: w * k, height: h * k))
-            return
-        }
-
         if let image = r.context.createCGImage(frame, from: full, format: .RGBA8, colorSpace: r.displayP3) {
             context.draw(image, in: bounds)
         }
+    }
+
+    private func readyFrame() -> CGImage? {
+        guard let s = model.snapshot, s.source === model.source, model.tool != .crop, model.zoom == nil, !model.showOriginal,
+              model.preview == .normal, !model.clipWarning, model.renderOptions(original: false).overlayMask == nil,
+              s.params == model.params else { return nil }
+        // 窗口很大、预览分辨率不够时仍按全尺寸渲染
+        let need = model.viewport(model.panes()[0].rect).zoom * (bounds.width > 0 ? convertToBacking(bounds).width / bounds.width : 1)
+        return need > s.source.proxyScale * 1.05 ? nil : s.image
     }
 
     // MARK: 事件

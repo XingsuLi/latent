@@ -109,6 +109,7 @@ extension AppModel {
         source = nil
         lastSource = nil
         placeholder = nil
+        snapshot = nil
         opening = false
         currentURL = nil
         scopes = nil
@@ -271,12 +272,15 @@ extension AppModel {
         let p = EditStore.load(url)
         let stamp = ThumbCache.stamp(url, p)
         if let stamp, let cg = ThumbCache.load(url, stamp) { finish(cg); return }
+        yieldToOpening(limit: 1.5)
         let keep: (CGImage?) -> Void = { cg in
             finish(cg)
             if let stamp, let cg { ThumbCache.save(url, stamp, cg) }
         }
         guard let p else { keep(AppModel.plainThumb(url)); return }
         renderQueue.addOperation {
+            // 编辑过的照片要读完整个 RAW 才能出缩略图，读的过程中随时给正在打开的照片让路
+            _ = FileWarmer.read(url) { self.yieldToOpening(limit: 5); return false }
             if let cg = PhotoSource(url: url).flatMap({ AppModel.renderThumb($0, p) }) { keep(cg) }
             else { finish(AppModel.plainThumb(url)) }       // 没渲染成功的替代品不存盘，下次再试
         }

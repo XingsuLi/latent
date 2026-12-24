@@ -133,6 +133,7 @@ struct Filmstrip: View {
                         .contentShape(Rectangle())
                         .onTapGesture { model.select(url) }
                         .onAppear { model.loadThumbnail(url) }
+                        .onHover { model.hover(url, $0) }
                         .help(url.lastPathComponent)
                         .contextMenu { PhotoMenu(url: url) }
                         .id(url)
