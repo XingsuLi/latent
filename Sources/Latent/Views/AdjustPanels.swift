@@ -179,13 +179,13 @@ struct CurveEditor: View {
 
 struct HSLSection: View {
     @Environment(AppModel.self) private var model
-    @State private var mode = 0
+    @State private var mode = 1
 
     var body: some View {
         PanelSection("HSL 分色", modified: model.params.hsl != HSLParams(), onReset: {
             model.params.hsl = HSLParams(); model.commit("重置 HSL")
         }) {
-            Picker("", selection: $mode) { Text("色相").tag(0); Text("饱和度").tag(1); Text("明度").tag(2) }
+            Picker("", selection: $mode) { Text("饱和度").tag(1); Text("色相").tag(0); Text("明度").tag(2) }
                 .pickerStyle(.segmented).labelsHidden()
             ForEach(0..<8, id: \.self) { i in
                 AdjSlider(title: bandNames[i], value: binding(i), gradient: gradient(i), onEnd: { model.commit("HSL \(bandNames[i])") })
