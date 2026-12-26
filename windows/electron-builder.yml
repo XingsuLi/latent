@@ -1,0 +1,56 @@
+appId: com.xingsuli.latent
+productName: Latent
+copyright: Copyright © 2026 XingsuLi
+directories:
+  output: release
+  buildResources: build
+npmRebuild: false          # sharp 用的是预编译的原生库
+electronLanguages: [zh-CN, en-US]
+files:
+  - dist/**/*
+  - package.json
+  - "!**/*.map"
+  - "!node_modules/sharp/{src,install,lib}/**"
+  - "!node_modules/**/{README,CHANGELOG}*"
+  - "!node_modules/**/*.d.{ts,cts,mts}"
+asar: true
+# 解码线程整个放在 asar 外面：worker_threads 里的 ESM 加载器、WASM 库自带的 fs 读取、onnxruntime 再开的子线程、
+# 以及 Windows 的 DLL 加载器都不认识 asar 里的路径。sharp 从解码线程的位置往上找 node_modules，所以连同它的依赖一起放出来。
+asarUnpack:
+  - dist/decoder.mjs
+  - dist/*.wasm
+  - dist/*.onnx
+  - dist/ort-wasm-simd-threaded.mjs
+  - node_modules/{sharp,@img,detect-libc,semver}/**
+extraResources:
+  - from: build/THIRD-PARTY-NOTICES.txt
+    to: THIRD-PARTY-NOTICES.txt
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+win:
+  icon: build/icon.ico
+  target:
+    - { target: nsis, arch: [x64] }
+    - { target: zip, arch: [x64] }
+  files:                   # 只留 Windows x64 的原生库
+    - "!node_modules/@img/sharp-{darwin,linux,linuxmusl,freebsd,webcontainers,libvips}*/**"
+    - "!node_modules/@img/sharp-win32-{arm64,ia32}/**"
+  artifactName: Latent-${version}-win-${arch}.${ext}
+nsis:
+  artifactName: Latent-Setup-${version}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Latent
+  uninstallDisplayName: Latent ${version}
+  installerLanguages: [zh_CN, en_US]
+  include: build/installer.nsh
+  deleteAppDataOnUninstall: false       # 卸载不删编辑记录
+mac:                       # 只用来在 macOS 上检查打包后的目录结构
+  identity: null
+  target: dir
