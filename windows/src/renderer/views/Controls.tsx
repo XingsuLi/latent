@@ -188,7 +188,7 @@ export function Segmented<T extends string | number | boolean>({ options, value,
 }
 
 export function Toggle({ title, on, set, help }: { title: string; on: boolean; set: (on: boolean) => void; help?: string }) {
-  return <button class="toggle" role="switch" aria-checked={on} title={help} onClick={() => set(!on)}>{title}<i /></button>
+  return <button type="button" class="toggle" role="switch" aria-checked={on} title={help} onClick={() => set(!on)}>{title}<i /></button>
 }
 
 export const Spinner = ({ label }: { label?: string }) => <span class="spinner" role="progressbar" title={label} aria-label={label ?? '请稍候'} />

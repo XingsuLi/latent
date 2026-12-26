@@ -73,12 +73,12 @@ export function meanLuma(rgb: Uint8Array, channels: number): number {
  * 求 baseGain：让默认影调下画面的平均亮度等于相机预览的平均亮度。
  * 各家相机的测光习惯和 RAW 白点差别很大，跟着相机自己的预览走，打开时的明暗才和拍的时候看到的一样。
  */
-export function solveBaseGain(px: PixelBuffer, raw: Pick<RawInfo, 'camToSRGB' | 'whiteLevel'>, target: number): number {
+export function solveBaseGain(px: PixelBuffer, raw: Pick<RawInfo, 'camToSRGB' | 'whiteLevel'>, target: number, aspect = px.width / px.height): number {
   const { data: d, channels: c } = px, m = raw.camToSRGB, k = 1 / raw.whiteLevel / N
   // 取 120×120 个点就够准。每行错开一点，免得固定间隔正好和画面里的规则纹理对上
-  const n = 120, samples: number[] = []
+  const n = 120, samples: number[] = [], near = aspect / (px.width / px.height), r = Math.abs(near - 1) < 0.02 ? 1 : near, fw = Math.min(r, 1), fh = Math.min(1 / r, 1)     // 预览的画幅可能更窄：只看正中同样比例的一块
   for (let j = 0; j < n * n; j++) {
-    const row = Math.floor(j / n), u = (j % n + row * 0.618 % 1) / n, v = (row + 0.5) / n
+    const row = Math.floor(j / n), u = 0.5 + ((j % n + row * 0.618 % 1) / n - 0.5) * fw, v = 0.5 + ((row + 0.5) / n - 0.5) * fh
     const i = (Math.floor(v * px.height) * px.width + Math.floor(u * px.width)) * c
     const x = d[i] * k, y = d[i + 1] * k, z = d[i + 2] * k
     samples.push(m[0] * x + m[1] * y + m[2] * z, m[3] * x + m[4] * y + m[5] * z, m[6] * x + m[7] * y + m[8] * z)

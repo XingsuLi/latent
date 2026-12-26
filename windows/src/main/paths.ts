@@ -3,7 +3,7 @@ import nodePath from 'node:path'
 
 type PlatformPath = typeof nodePath.posix
 
-const bitmap = 'jpg jpeg jpe jfif png tif tiff webp bmp gif heic heif avif'.split(' ')
+const bitmap = 'jpg jpeg jpe jfif png tif tiff webp bmp gif heic heif hif avif'.split(' ')
 const raw = 'dng cr2 cr3 crw nef nrw arw srf sr2 raf rw2 orf pef srw raw rwl iiq 3fr fff mrw x3f erf kdc dcr mos mef gpr'.split(' ')
 const rawSet = new Set(raw), all = new Set([...bitmap, ...raw])
 export const photoExtensions = [...all]

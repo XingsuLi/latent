@@ -157,7 +157,7 @@ export function adoptLook(p: EditParameters, from: EditParameters): EditParamete
 }
 
 /** 读旧存档时补齐缺少的字段，并丢掉类型不对的值，这样以后新增参数不会让旧记录打不开。 */
-export function normalize(input: unknown): EditParameters {
+export function normalize(input: unknown, pool: unknown[] = [], seen = new Map<unknown, BrushStroke>()): EditParameters {
   const fill = (def: any, v: any): any => {
     if (Array.isArray(def)) return Array.isArray(v) && v.length === def.length && v.every(n => Number.isFinite(n)) ? v : def
     if (def && typeof def === 'object') {
@@ -187,9 +187,12 @@ export function normalize(input: unknown): EditParameters {
   }
   out.masks = (Array.isArray(src.masks) ? src.masks : []).filter((m: any) => m && maskKinds.includes(m.kind)).map((m: any) => {
     const { strokes: _s, ...rest } = defaults.mask(m.kind, String(m.name ?? maskTitles[m.kind as MaskKind]))
-    const strokes = (Array.isArray(m.strokes) ? m.strokes : []).map((s: any) => {
-      const { points: _p, ...st } = defaults.stroke()
-      return { ...fill(st, s), points: points(s?.points) }
+    const strokes = (Array.isArray(m.strokes) ? m.strokes : []).map((v: any) => {
+      const s: any = typeof v === 'number' ? pool[v] : v, known = seen.get(s)
+      if (known) return known
+      const { points: _p, ...st } = defaults.stroke(), out = { ...fill(st, s), points: points(s?.points) }
+      seen.set(s, out)
+      return out
     }).filter((s: BrushStroke) => s.points.length > 0)
     return { ...fill(rest, m), strokes }
   })

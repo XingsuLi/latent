@@ -8,7 +8,7 @@ import { api, debugLog, engine, errorText } from './env.ts'
 import { abortGesture } from './gesture.ts'
 import { basename } from './paths.ts'
 import {
-  cancelPreload, ensureLUT, ensureSubject, getReady, needsSubject, openPhoto, prepare, release, retain, schedulePreload,
+  cancelPreload, ensureLUT, ensureSubject, getReady, openPhoto, prepare, release, retain, schedulePreload,
   setDirection, trimReady, updateReady,
 } from './photos.ts'
 import {
@@ -93,7 +93,7 @@ async function load(path: string): Promise<void> {
     release(r.photo)
   } catch (e) {
     console.error(e)
-    if (alive()) await failOpening(e instanceof DocError ? e.message : `无法打开 ${basename(path)}`)
+    if (alive()) await failOpening(e instanceof DocError ? e.message : `无法打开 ${basename(path)}：${errorText(e)}`)
   }
 }
 
@@ -119,7 +119,7 @@ function finishOpening(photo: Photo, doc: EditDocument): void {
   history.value = doc.history
   historyIndex.value = doc.historyIndex
   params.value = currentOf(doc)
-  if (needsSubject(params.value)) detectSubject()
+  if (params.value.masks.some(m => m.kind === 'subject')) detectSubject()       // 停用的也识别好，重新启用时马上能用
   resetActivity()
   schedulePreload(50)
 }
@@ -203,8 +203,8 @@ export function jump(index: number): void {
   if (!step || !source.value) return
   abortGesture()
   batch(() => { historyIndex.value = index; edit(() => step.params); fixSelection() })
-  void ensureLUT(params.value).then(redraw)
-  if (needsSubject(params.value)) detectSubject()
+  void ensureLUT(params.value).then(() => { redraw(); void computeScopes() })
+  if (params.value.masks.some(m => m.kind === 'subject')) detectSubject()
   thumbDirty = historyDirty = true
   void save()
 }
@@ -233,12 +233,21 @@ export function pasteEdits(): void {
   const look = clipboard.value
   if (!source.value || !look) return
   edit(p => adoptLook(p, look))
-  void ensureLUT(params.value).then(redraw)
+  void ensureLUT(params.value).then(() => { redraw(); void computeScopes() })
   commit('粘贴调整')
 }
 
+const pasting = new Map<string, Promise<void>>()
+/** 移动、删除一张照片之前，等它的粘贴做完 */
+export const pasted = (path: string): Promise<void> => pasting.get(path) ?? Promise.resolve()
 /** 粘贴到网格或胶片条里的某一张，不用先打开它 */
 export async function pasteEditsTo(path: string): Promise<void> {
+  const job = pasted(path).then(() => paste(path)).catch(e => flash(`无法粘贴调整：${errorText(e)}`))
+  pasting.set(path, job)
+  await job
+  if (pasting.get(path) === job) pasting.delete(path)
+}
+async function paste(path: string): Promise<void> {
   const look = clipboard.value
   if (!look) return
   if (path === currentPath.value) { if (source.value) pasteEdits(); else flash('照片还在载入，请稍候再粘贴'); return }

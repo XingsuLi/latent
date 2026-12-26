@@ -72,7 +72,7 @@ function FolderRow({ path, name, depth }: { path: string; name: string; depth: n
   const drag = (e: DragEvent) => {
     if (!e.dataTransfer?.types.includes('Files')) return
     e.preventDefault(); e.stopPropagation()
-    e.dataTransfer.dropEffect = 'move'
+    e.dataTransfer.dropEffect = 'copy'      // Windows 上系统拖拽只允许复制和链接，写成移动会被拒绝；真正的移动由 movePhotos 来做
     target.value = true
   }
   const context = (e: MouseEvent) => {

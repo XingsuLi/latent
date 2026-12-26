@@ -64,7 +64,7 @@ export class PhotoImpl implements Photo {
   /** 小照片的 proxy 就是原图尺寸，这时 full 与它是同一份，不重复加载 */
   data(level: Level): Pixels | undefined {
     const { full, proxy } = this.pixels
-    return this.pixels[level] ?? (level === 'full' && proxy?.buf.width === this.info.width ? proxy
+    return this.pixels[level] ?? (level === 'full' && proxy?.buf.width === this.info.width && proxy.buf.height === this.info.height ? proxy
       : level === 'proxy' && full && Math.max(full.buf.width, full.buf.height) <= 3072 ? full : undefined)
   }
   has(level: Level) { return !!this.data(level) }

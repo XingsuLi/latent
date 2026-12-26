@@ -9,8 +9,8 @@ import { restoreBounds } from '../../src/main/bounds.ts'
 import { classify, createFolder, listFolder, movePhoto } from '../../src/main/library.ts'
 import { checkDestination } from '../../src/main/exporter.ts'
 import { describe } from '../../src/main/errors.ts'
-import { EditStore, SettingsStore, ThumbCache, moveFile, writeAtomic } from '../../src/main/store.ts'
-import { defaults, type EditDocument } from '../../src/shared/params.ts'
+import { EditStore, SettingsStore, ThumbCache, moveFile, packDocument, parseDocument, writeAtomic } from '../../src/main/store.ts'
+import { defaults, same, type EditDocument } from '../../src/shared/params.ts'
 
 const win = path.win32 as typeof path.posix
 const temp = (t: { after(f: () => void): void }) => {
@@ -187,4 +187,40 @@ test('缩略图缓存：校验值随文件和参数变化，超限时先删最�
 test('错误说明', () => {
   assert.equal(describe(Object.assign(new Error('ENOSPC: no space'), { code: 'ENOSPC' })), '磁盘空间不足')
   assert.match(describe(new Error('boom')), /意外的错误（boom）/)
+})
+
+test('编辑记录：相同的笔触只存一份，读回后内容一致，旧格式也能读', () => {
+  const stroke = { ...defaults.stroke(), points: Array.from({ length: 50 }, (_, i) => ({ x: i / 50, y: 0.5 })) }
+  const mask = { ...defaults.mask('brush', '画笔 1'), strokes: [stroke] }
+  const step = (n: number) => ({ id: String(n), label: '画笔', params: { ...defaults.params(), masks: [{ ...mask, strokes: Array.from({ length: n }, () => stroke) }] } })
+  const doc = { history: [step(1), step(2), step(40)], historyIndex: 2 }
+  const packed = packDocument(doc), back = parseDocument(JSON.parse(packed))
+  assert.ok(same(back, doc))
+  assert.ok(packed.length < JSON.stringify(doc).length / 5)
+  assert.equal(back.history[0].params.masks[0].strokes[0], back.history[2].params.masks[0].strokes[39], '各步共享同一个笔触对象')
+  assert.ok(same(parseDocument(JSON.parse(JSON.stringify(doc))), doc), '没有 strokes 表的旧格式')
+})
+
+test('移动照片：对方其实已经移好、只是应答丢了时，不删除唯一的一份', async t => {
+  const dir = temp(t), a = path.join(dir, 'a.jpg'), b = path.join(dir, 'b.jpg'), rename = fs.promises.rename
+  fs.writeFileSync(a, 'photo')
+  t.mock.method(fs.promises, 'rename', async (x: string, y: string) => { await rename(x, y); throw Object.assign(new Error('lost'), { code: 'UNKNOWN' }) })
+  await moveFile(a, b)
+  assert.equal(fs.readFileSync(b, 'utf8'), 'photo')
+})
+
+test('移动照片：退出前的 flush 会等移动做完', async t => {
+  const dir = temp(t), store = new EditStore(dir), a = path.join(dir, 'a.jpg'), b = path.join(dir, 'b.jpg')
+  fs.writeFileSync(a, 'photo')
+  await store.save(a, document(1))
+  void store.movePhoto(a, b)
+  await store.flush()
+  assert.ok(fs.existsSync(b) && !fs.existsSync(a))
+  assert.equal((await store.load(b))?.history.length, 2)
+  assert.equal(await store.load(a), null)
+})
+
+test('窗口大小：屏幕比最小尺寸还小时，不超出屏幕', () => {
+  const area = { x: 0, y: 0, width: 1097, height: 569 }
+  assert.deepEqual(restoreBounds(null, [area]), { width: 1097, height: 569 })
 })

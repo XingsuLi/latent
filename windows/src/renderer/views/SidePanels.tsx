@@ -8,7 +8,7 @@ import { api } from '../model/env.ts'
 import { applicable, exportAll, exportOne, measure } from '../model/exporter.ts'
 import { stem } from '../model/paths.ts'
 import { hover } from '../model/photos.ts'
-import { browsing, currentPath, geo, history, historyIndex, itemIndex, items, showExport, source } from '../model/state.ts'
+import { browsing, currentFolder, currentPath, flash, geo, history, historyIndex, itemIndex, items, showExport, source } from '../model/state.ts'
 import { aspects, aspectsVersion, pinThumb, thumb } from '../model/thumbs.ts'
 import { Dialog, Hint, Spinner, Toggle, Track } from './Controls.tsx'
 import { photoMenu } from './LibraryViews.tsx'
@@ -160,12 +160,15 @@ function ExportForm({ path }: { path: string }) {
   async function one(): Promise<void> {
     const out = await api.dialog.saveFile({ defaultName: `${stem(path)}${s.suffix}.${info.ext}`, format: s.format })
     if (!out) return
+    if (currentPath.value !== path) { flash('照片已经换了，没有导出'); return }
     close()
     await exportOne(s, out)
   }
   async function all(): Promise<void> {
+    const from = currentFolder.value
     const [folder] = await api.dialog.openFolders({ title: '选择导出文件夹', button: '导出到这里' })
     if (!folder) return
+    if (currentFolder.value !== from) { flash('文件夹已经换了，没有导出'); return }
     close()
     await exportAll(s, folder)
   }

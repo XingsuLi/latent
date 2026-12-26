@@ -13,7 +13,7 @@ export function createWindow(o: { dataDir: string; show: 'normal' | 'inactive' |
   } catch { /* 第一次启动，或文件坏了：用默认大小 */ }
   const primary = screen.getPrimaryDisplay(), areas = [primary, ...screen.getAllDisplays().filter(d => d.id !== primary.id)].map(d => d.workArea)
   const w = new BrowserWindow({
-    ...restoreBounds(saved, areas), minWidth: minimum.width, minHeight: minimum.height,
+    ...restoreBounds(saved, areas), minWidth: Math.min(minimum.width, ...areas.map(a => a.width)), minHeight: Math.min(minimum.height, ...areas.map(a => a.height)),
     show: false, backgroundColor: '#121212', title: 'Latent', icon: path.join(__dirname, 'icon.png'),
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const }
       : { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#1b1b1b', symbolColor: '#9a9a9a', height: 44 } }),

@@ -79,7 +79,7 @@ function start(): void {
   app.on('will-quit', e => {
     if (flushed) return
     e.preventDefault()
-    void Promise.all([settings.flush(), edits.flush()]).then(() => { flushed = true; pool.close(); app.quit() })
+    void Promise.all([settings.flush(), edits.flush(), exporter.flush()]).then(() => { flushed = true; pool.close(); app.quit() })
   })
 }
 

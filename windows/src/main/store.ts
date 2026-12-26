@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { defaultSettings, type Settings } from '../shared/api.ts'
-import { defaults, normalize, type EditDocument, type EditParameters } from '../shared/params.ts'
+import { defaults, normalize, type BrushStroke, type EditDocument, type EditParameters } from '../shared/params.ts'
 import { UserError } from './errors.ts'
 import { fnv1a, isRaw, pathKey } from './paths.ts'
 
@@ -36,22 +36,28 @@ export async function writeAtomic(file: string, data: string | Uint8Array, flush
  */
 export async function moveFile(from: string, to: string): Promise<void> {
   await (await fsp.open(to, 'wx')).close()
-  const temp = path.join(path.dirname(to), `.latent-${randomUUID()}.tmp`)
+  const temp = path.join(path.dirname(to), `.latent-${randomUUID()}.tmp`), size = (p: string) => fsp.lstat(p).then(s => s.size, e => code(e) === 'ENOENT' ? -1 : null)
+  const whole = await size(from)
   try {
     try { return await retry(() => fsp.rename(from, to)) } catch (e) { if (code(e) !== 'EXDEV') throw e }
     const before = await fsp.stat(from)
     await fsp.copyFile(from, temp, fs.constants.COPYFILE_EXCL)
+    await fsp.chmod(temp, 0o666)          // 只读属性会跟着复制过来，那样就打不开了
     const h = await fsp.open(temp, 'r+')
     try {
       if ((await h.stat()).size !== before.size) throw Object.assign(new Error('copy'), { code: 'EIO' })
       await h.utimes(before.atime, before.mtime)
       await h.sync()
     } finally { await h.close() }
+    await fsp.chmod(temp, before.mode)
     await retry(() => fsp.rename(temp, to))
     await retry(() => fsp.unlink(from))
   } catch (e) {
     await fsp.rm(temp, { force: true }).catch(() => {})
-    await fsp.rm(to, { force: true }).catch(() => {})
+    // 网络盘可能事情做完了、应答却丢了：原文件已经不在时，to 就是唯一的一份，绝不能删
+    const left = await size(from), made = await size(to)
+    if (left === -1 && made === whole && made! > 0) return
+    if (left !== null && left >= 0 || made === 0) await fsp.rm(to, { force: true }).catch(() => {})
     throw e
   }
 }
@@ -114,7 +120,7 @@ export class EditStore {
   }
 
   save(photo: string, doc: EditDocument): Promise<void> {
-    const file = this.file(photo), data = JSON.stringify(parseDocument(doc))
+    const file = this.file(photo), data = packDocument(parseDocument(doc))
     const job = (this.queue.get(file) ?? Promise.resolve()).catch(() => {}).then(() => writeAtomic(file, data))
     this.queue.set(file, job)
     const done = () => { if (this.queue.get(file) === job) this.queue.delete(file) }
@@ -123,13 +129,23 @@ export class EditStore {
   }
 
   /** 移动照片，编辑记录跟着走。顺序保证了无论在哪一步失败，照片和记录都还在原处。 */
-  async movePhoto(from: string, to: string): Promise<void> {
-    await this.queue.get(this.file(from))?.catch(() => {})
+  movePhoto(from: string, to: string): Promise<void> {
+    // 占住两边的队列：移动途中的读写都排在后面，退出前也会等它做完
+    const keys = [...new Set([this.file(from), this.file(to)])]
+    const job = Promise.allSettled(keys.map(k => this.queue.get(k))).then(() => this.move(from, to))
+    for (const k of keys) this.queue.set(k, job)
+    const done = () => { for (const k of keys) if (this.queue.get(k) === job) this.queue.delete(k) }
+    job.then(done, done)
+    return job
+  }
+  private async move(from: string, to: string): Promise<void> {
     const a = this.file(from), b = this.file(to), edited = await exists(a)
     if (edited && a !== b) {
-      try { await fsp.copyFile(a, b, fs.constants.COPYFILE_EXCL) } catch (e) {
-        if (code(e) !== 'EEXIST') throw e
-        throw new UserError('目标位置还留有一份同名照片的编辑记录')
+      const data = await fsp.readFile(a)
+      try { await fsp.writeFile(b, data, { flag: 'wx', flush: true }) } catch (e) {
+        if (code(e) !== 'EEXIST') { await fsp.rm(b, { force: true }).catch(() => {}); throw e }
+        // 内容完全相同，是上次移到一半被打断时留下的，接着用
+        if (!data.equals(await fsp.readFile(b))) throw new UserError('目标位置还留有一份同名照片的编辑记录')
       }
     } else if (!edited && await exists(b)) throw new UserError('目标位置还留有一份同名照片的编辑记录')
     try { await moveFile(from, to) } catch (e) { if (edited && a !== b) await fsp.rm(b, { force: true }); throw e }
@@ -139,6 +155,14 @@ export class EditStore {
   async flush(): Promise<void> { await Promise.allSettled(this.queue.values()) }
 }
 
+/** 每一步历史都带着全部笔触。相同的笔触只存一份，各步里只写编号，否则文件大小随笔数的平方增长，几百笔就超过字符串的上限 */
+export function packDocument(doc: EditDocument): string {
+  const strokes: BrushStroke[] = [], index = new Map<BrushStroke, number>()
+  const number = (s: BrushStroke) => { let i = index.get(s); if (i === undefined) index.set(s, i = strokes.push(s) - 1); return i }
+  const history = doc.history.map(h => ({ ...h, params: { ...h.params, masks: h.params.masks.map(m => ({ ...m, strokes: m.strokes.map(number) })) } }))
+  return JSON.stringify({ history, historyIndex: doc.historyIndex, strokes })
+}
+
 /** 损坏的记录必须报错，不能当作没有编辑过：那样用户一改动，原来的记录就被盖掉了 */
 export function parseDocument(input: unknown): EditDocument {
   let d: any = input
@@ -146,8 +170,9 @@ export function parseDocument(input: unknown): EditDocument {
   if (!Array.isArray(d?.history) || !Number.isInteger(d.historyIndex) || !d.history[d.historyIndex] || !d.history.every((h: any) => h?.params && typeof h.params === 'object')) {
     throw new UserError('编辑记录文件已损坏')
   }
+  const pool = Array.isArray(d.strokes) ? d.strokes : [], seen = new Map<unknown, BrushStroke>()
   return {
-    history: d.history.map((h: any) => ({ id: typeof h.id === 'string' ? h.id : randomUUID(), label: String(h.label ?? '调整'), params: normalize(h.params) })),
+    history: d.history.map((h: any) => ({ id: typeof h.id === 'string' ? h.id : randomUUID(), label: String(h.label ?? '调整'), params: normalize(h.params, pool, seen) })),
     historyIndex: d.historyIndex,
   }
 }

@@ -43,7 +43,8 @@ nsis:
   artifactName: Latent-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  # 不让选目录：升级和卸载会清空整个安装目录，万一选了放着照片的文件夹就全没了
+  allowToChangeInstallationDirectory: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Latent

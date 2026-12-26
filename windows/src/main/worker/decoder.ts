@@ -7,7 +7,7 @@ import { memory, withFile } from '../formats/bytes.ts'
 import { parseCube } from '../formats/cube.ts'
 import { readExif, tag, text, ascii, type Exif } from '../formats/exif.ts'
 import { buildICC } from '../formats/icc.ts'
-import { hasICC, orientJPEG } from '../formats/jpeg.ts'
+import { hasICC, orientJPEG, readIPTC } from '../formats/jpeg.ts'
 import { acceptable, findPreview } from '../formats/preview.ts'
 import { isRaw } from '../paths.ts'
 import { decodeOptions, identify, openBitmap, readBitmap } from './bitmap.ts'
@@ -112,7 +112,7 @@ const ops = {
   },
   async lut(file: string) { return parseCube(fs.readFileSync(file)) },
   async encode(px: Uint8Array | Uint16Array, req: ExportRequest) {
-    return encode(px, req, req.settings.keepMetadata ? await metadata(req.source) : null)
+    return encode(px, req, req.settings.keepMetadata ? await metadata(req.source) : null, req.settings.keepMetadata ? withFile(req.source, readIPTC) : null)
   },
 }
 export type Ops = typeof ops
@@ -124,6 +124,7 @@ function buffers(v: any, out: ArrayBuffer[] = []): ArrayBuffer[] {
   return out
 }
 
+parentPort!.postMessage({ ready: true })
 parentPort!.on('message', async ({ op, args }: { op: keyof Ops; args: any[] }) => {
   let reply: any
   try { reply = { value: await (ops[op] as (...a: any[]) => Promise<any>)(...args) } } catch (e: any) {

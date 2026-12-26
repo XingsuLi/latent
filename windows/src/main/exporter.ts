@@ -13,6 +13,7 @@ interface Job { req: ExportRequest; px: Uint8Array | Uint16Array; filled: number
 export class Exporter {
   private readonly jobs = new Map<number, Job>()
   private next = 1
+  private readonly writing = new Set<Promise<unknown>>()
   private readonly pool: Pool
   constructor(pool: Pool) { this.pool = pool }
 
@@ -39,9 +40,13 @@ export class Exporter {
     this.jobs.delete(id)
     if (filled !== px.length) throw new UserError('渲染失败')
     const data = await this.pool.run('encode', [px, req], { level: priority.normal, transfer: [px.buffer as ArrayBuffer] })
-    return { path: await publish(req, data), bytes: data.length }
+    const job = publish(req, data)
+    this.writing.add(job)
+    try { return { path: await job, bytes: data.length } } finally { this.writing.delete(job) }
   }
 
+  /** 退出前等正在写的那个文件写完，不留下临时文件 */
+  async flush(): Promise<void> { await Promise.allSettled(this.writing) }
   abort(id: number): void { this.jobs.delete(id) }
   /** 页面重新载入或崩溃后，没做完的任务不会再有人来收尾 */
   reset(): void { this.jobs.clear() }

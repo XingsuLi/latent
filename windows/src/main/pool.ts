@@ -14,7 +14,7 @@ interface Job {
   transfer: ArrayBuffer[]
   resolve(v: any): void; reject(e: Error): void
 }
-interface Slot { worker: Worker; job: Job | null; key: string | null; used: number; timer?: NodeJS.Timeout; rest?: NodeJS.Timeout }
+interface Slot { worker: Worker; ready: boolean; job: Job | null; key: string | null; used: number; timer?: NodeJS.Timeout; rest?: NodeJS.Timeout }
 
 const giveUp = 5 * 60_000            // 损坏的文件可能让解码库陷入死循环
 const heavy = 300 << 20              // WASM 内存只增不减。涨到这么大又闲了一阵的线程，换个新的，把内存还给系统
@@ -25,6 +25,7 @@ export class Pool {
   private queue: Job[] = []
   private order = 0
   private closed = false
+  private failures = 0             // 接连有几个线程还没准备好就退出了
   private readonly keep: number
   private readonly script: string
 
@@ -39,6 +40,7 @@ export class Pool {
   run<K extends keyof Ops>(op: K, args: Parameters<Ops[K]>, o: { level?: number; key?: string; transfer?: ArrayBuffer[] } = {}): Promise<Awaited<ReturnType<Ops[K]>>> {
     return new Promise((resolve, reject) => {
       if (this.closed) return reject(new UserError('正在退出'))
+      if (this.failures >= 8) return reject(new UserError('图像组件无法加载，请重新安装 Latent'))
       this.queue.push({ op, args, level: o.level ?? priority.idle, order: this.order++, key: o.key ?? null, transfer: o.transfer ?? [], resolve, reject })
       this.pump()
     })
@@ -56,8 +58,9 @@ export class Pool {
   }
 
   private spawn(): Slot {
-    const worker = new Worker(this.script, { name: 'decoder' }), slot: Slot = { worker, job: null, key: null, used: 0 }
+    const worker = new Worker(this.script, { name: 'decoder' }), slot: Slot = { worker, ready: false, job: null, key: null, used: 0 }
     worker.on('message', (r: any) => {
+      if (r.ready) { slot.ready = true; this.failures = 0; return }
       const job = this.finish(slot)
       if (r.fatal) this.replace(slot)
       else if (!slot.key && r.holding) this.drop(slot)          // 做到一半时照片已经被放弃了
@@ -71,6 +74,11 @@ export class Pool {
     const died = (e?: Error) => {
       if (this.closed || !this.slots.includes(slot)) return
       const job = this.finish(slot)
+      if (!slot.ready && ++this.failures >= 8) {              // sharp 的 DLL 不见了之类：再开多少个也一样
+        this.slots.splice(this.slots.indexOf(slot), 1)
+        for (const j of [job, ...this.queue.splice(0)]) j?.reject(new UserError('图像组件无法加载，请重新安装 Latent'))
+        return
+      }
       this.replace(slot)
       job?.reject(new UserError(e && 'code' in e && e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? '内存不足' : '解码器意外退出，文件可能已损坏'))
       this.pump()

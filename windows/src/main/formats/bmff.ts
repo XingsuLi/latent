@@ -30,11 +30,11 @@ function readLoc(b: Bytes, x: Box): Loc[] {
   let p = 6
   const int = (n: number) => { let v = 0; for (let i = 0; i < n; i++) v = v * 256 + d[p++]; return v }
   const items: Loc[] = []
-  for (let n = int(version < 2 ? 2 : 4); n > 0; n--) {
+  for (let n = int(version < 2 ? 2 : 4); n > 0 && p < d.length; n--) {
     const id = int(version < 2 ? 2 : 4), method = version ? int(2) & 15 : 0
     int(2)                                          // data_reference_index，总是 0
     const base = int(baseSize), extents: Loc['extents'] = []
-    for (let k = int(2); k > 0; k--) { int(indexSize); extents.push([int(offsetSize), int(lengthSize)]) }
+    for (let k = int(2); k > 0 && p < d.length; k--) { int(indexSize); extents.push([int(offsetSize), int(lengthSize)]) }
     items.push({ id, method, base, extents })
   }
   return items

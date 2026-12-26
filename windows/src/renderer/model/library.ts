@@ -1,7 +1,7 @@
 // 图库 = 用户添加的若干个磁盘文件夹。应用不导入、不复制照片，只是浏览这些文件夹。对应 macOS 版的 Library.swift。
 import { batch, computed, signal } from '@preact/signals'
 import type { FolderEntry, FolderListing, Settings } from '../../shared/api.ts'
-import { abandonPhoto, closePhoto, navigate, persist, select } from './app.ts'
+import { abandonPhoto, closePhoto, navigate, pasted, persist, select } from './app.ts'
 import { api, errorText } from './env.ts'
 import { basename, dirname, isInside, samePath } from './paths.ts'
 import { cancelPreload, dropReady } from './photos.ts'
@@ -189,16 +189,18 @@ export async function movePhotos(paths: string[], folder: string): Promise<void>
   const name = basename(folder)
   let moved = 0, problem: string | null = null
   for (const path of mine) {
-    // 当前照片先存盘再关掉；正在载入的也要停下来，免得记录写到旧位置
-    if (path === currentPath.value) { navigate(); if (!(await closePhoto())) return }
     try {
       const there = await api.files.list(folder)
       if (there?.photos.some(p => p.name.toLowerCase() === basename(path).toLowerCase())) {
         problem = `「${name}」里已有同名文件 ${basename(path)}`
         continue
       }
-      await api.files.move(path, folder)
-      removeItem(path)
+      await pasted(path)
+      // 当前照片先存盘再关掉；正在载入的也要停下来，免得记录写到旧位置
+      if (path === currentPath.value) { navigate(); if (!(await closePhoto())) return }
+      removeItem(path)             // 先从列表里拿掉：跨磁盘要复制好几秒，这期间不能再点开它
+      flash(`正在移动 ${basename(path)}…`)
+      try { await api.files.move(path, folder) } catch (e) { await refreshLibrary(); throw e }
       moved++
     } catch (e) { problem = `移动失败：${errorText(e)}` }
   }
@@ -215,6 +217,7 @@ export async function movePanel(path: string): Promise<void> {
 
 export async function trash(path: string): Promise<void> {
   const latest = navigate(), index = itemIndex.value.get(path) ?? 0
+  await pasted(path)
   if (path === currentPath.value && !(await persist())) return
   try { await api.files.trash(path) } catch (e) { flash(`无法移到回收站：${errorText(e)}`); return }
   const next = items.value[index + 1] ?? items.value[index - 1]

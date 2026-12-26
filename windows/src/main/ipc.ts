@@ -66,7 +66,7 @@ export function handleIPC(w: BrowserWindow, s: Services): void {
     'files.list': p => listFolder(file(p), s.edits),
     'files.createFolder': (p, name) => createFolder(file(p), string(name)),
     'files.move': (p, folder) => movePhoto(file(p), file(folder), s.edits),
-    'files.trash': p => shell.trashItem(normalizePath(file(p))).catch(() => { throw new UserError('没有权限，或文件正被其他程序使用') }),
+    'files.trash': p => shell.trashItem(normalizePath(file(p))).catch(() => { throw new UserError('文件正被其他程序使用、没有权限，或这个磁盘没有回收站（存储卡、U 盘、网络盘）') }),
     'files.reveal': p => shell.showItemInFolder(normalizePath(file(p))),
 
     'edits.load': p => s.edits.load(file(p)),

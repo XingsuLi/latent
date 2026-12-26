@@ -33,6 +33,7 @@ const modal = () => document.querySelector('dialog[open], .menu') !== null
 
 function runCommand(c: MenuCommand): void {
   if (modal()) return
+  if (typing()) (document.activeElement as HTMLElement).blur()       // 键入到一半的数值先算在当前照片上
   if (c.startsWith('tool.')) setTool(c.slice(5) as Tool)
   else if (c.startsWith('preview.')) preview.value = c.slice(8) as PreviewMode
   else commands[c]?.()
@@ -45,7 +46,6 @@ function keyDown(e: KeyboardEvent): void {
   const focused = document.activeElement
   // 用 Tab 键选中了某个控件时，回车和空格归它
   if ((e.key === 'Enter' || e.key === ' ') && focused?.matches(':is(button, select, [role=button]):focus-visible')) return
-  if (focused instanceof HTMLSelectElement && e.key.startsWith('Arrow')) return
   if (canvasKey(e)) e.preventDefault()
 }
 

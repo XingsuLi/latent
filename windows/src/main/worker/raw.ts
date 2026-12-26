@@ -75,6 +75,16 @@ export function libRawLens(lr: LibRaw): string | null {
   return at(148) || at(568) || null
 }
 
+/** DNG 的默认裁切，相对有效区左上角、转正之前。越界或没写就不裁 */
+function defaultCrop(data: Buffer, size: { width: number; height: number }) {
+  const t = Tiff.open(memory(data)), root = t?.ifd(t.first).refs
+  if (t && root?.has(0xc612)) for (const o of [t.first, ...t.numbers(root.get(0x14a))]) {
+    const r = t.ifd(o).refs, [width, height] = t.numbers(r.get(0xc620)).map(Math.round), [x, y] = r.has(0xc61f) ? t.numbers(r.get(0xc61f)).map(Math.round) : [0, 0]
+    if (t.numbers(r.get(0xfe))[0] === 0 && width > 0 && height > 0 && x >= 0 && y >= 0 && x + width <= size.width && y + height <= size.height) return { x, y, width, height }
+  }
+  return null
+}
+
 /** 绿色归一为 1；第 4 个系数（第二个绿）常常是 0，不参与 */
 function multipliers(get: (i: number) => number): Vec3 | null {
   const m = [get(0), get(1), get(2)]
@@ -86,11 +96,12 @@ export async function openRAW(file: string, data: Buffer): Promise<Source> {
   try {
     guard(() => lr.unpack())
     // 三色传感器输出相机原始色彩；四色和黑白传感器没有 3×3 的相机矩阵可用，改让 LibRaw 直接转成线性 sRGB
-    const native = lr.getColors() === 3
+    const native = lr.getColors() === 3, mono = lr.getColors() === 1
     const daylight = native && multipliers(i => lr.getPreMul(i)) || [1, 1, 1] as Vec3
     const camera = native && multipliers(i => lr.getCamMul(i)) || null
     const matrix = native ? [0, 1, 2].flatMap(i => [0, 1, 2].map(j => lr.getRgbCam(i, j))) : [1, 0, 0, 0, 1, 0, 0, 0, 1]
-    const size = visible(lr), aspect = lr.getPixelAspect(), flip = lr.getFlip()
+    const sensor = visible(lr), aspect = lr.getPixelAspect(), flip = lr.getFlip()
+    const crop = aspect === 1 && defaultCrop(data, sensor) || { x: 0, y: 0, ...sensor }, size = { width: crop.width, height: crop.height }
     if (aspect > 0 && aspect < 1) size.height = Math.floor(size.height / aspect + 0.5)
     else if (aspect > 1) size.width = Math.floor(size.width * aspect + 0.5)
     const upright = (s: { width: number; height: number }) => flip & 4 ? { width: s.height, height: s.width } : s
@@ -102,7 +113,7 @@ export async function openRAW(file: string, data: Buffer): Promise<Source> {
       state = null
       lr.setHalfSize(half ? 1 : 0); lr.setDemosaic(3); lr.setOutputColor(native ? 0 : 1); lr.setOutputBps(16)
       lr.setGamma(0, 1); lr.setGamma(1, 1); lr.setNoAutoBright(1); lr.setHighlight(2)
-      lr.setUseCameraWb(camera || !native ? 1 : 0)
+      lr.setUseCameraWb(camera || !native && !mono ? 1 : 0)
       // 相机没记白平衡时 LibRaw 会改用自动白平衡，那样就不知道乘了多少；明确指定按日光处理
       if (native && !camera) { daylight.forEach((v, i) => lr.setUserMul(i, v)); lr.setUserMul(3, 1) }
       guard(() => lr.dcrawProcess())
@@ -112,12 +123,14 @@ export async function openRAW(file: string, data: Buffer): Promise<Source> {
     const extract = () => {
       const { width: w, height: h } = visible(lr), heap = module.HEAPU8.buffer
       const src = new Uint16Array(heap, new DataView(heap).getUint32((lr as any).lr, true), w * h * 4)
-      const s = upright({ width: w, height: h }), out = new Uint16Array(s.width * s.height * 3), mono = lr.getColors() === 1
+      const k = w < sensor.width * 0.75 ? 0.5 : 1, whole = crop.width === sensor.width && crop.height === sensor.height
+      const x0 = Math.floor(crop.x * k), y0 = Math.floor(crop.y * k), cw = whole ? w : Math.floor(crop.width * k), ch = whole ? h : Math.floor(crop.height * k)
+      const s = upright({ width: cw, height: ch }), out = new Uint16Array(s.width * s.height * 3)
       const index = (row: number, col: number) => {
         if (flip & 4) [row, col] = [col, row]
-        if (flip & 2) row = h - 1 - row
-        if (flip & 1) col = w - 1 - col
-        return row * w + col
+        if (flip & 2) row = ch - 1 - row
+        if (flip & 1) col = cw - 1 - col
+        return (y0 + row) * w + x0 + col
       }
       const first = index(0, 0), dx = (index(0, 1) - first) * 4, dy = (index(1, 0) - first) * 4
       const g = mono ? 0 : 1, b = mono ? 0 : 2
@@ -151,11 +164,11 @@ export async function openRAW(file: string, data: Buffer): Promise<Source> {
 
     async function baseGain(px: PixelBuffer, info: Pick<RawInfo, 'camToSRGB' | 'whiteLevel'>): Promise<number> {
       const p = findPreview(memory(data))
-      const own = p && acceptable(p, size, 160)
+      const own = p && (acceptable(p, size, 160) || Math.max(p.width, p.height) >= 320)
         ? { jpeg: data.subarray(p.at, p.at + p.length) } : await libRawPreview(lr, 160)
       if (own) {
         const small = await sharp(own.jpeg, { failOn: 'none' }).resize(256, 256, { fit: 'inside' }).toColourspace('srgb').raw().toBuffer({ resolveWithObject: true }).catch(() => null)
-        if (small) return solveBaseGain(px, info, meanLuma(small.data, small.info.channels))
+        if (small) return solveBaseGain(px, info, meanLuma(small.data, small.info.channels), flip & 4 ? small.info.height / small.info.width : small.info.width / small.info.height)
       }
       // 没有预览可参考：按"18% 灰曝在传感器白的 1/8 处"的通用测光习惯，增益为 1；DNG 会额外写明该补多少
       const t = Tiff.open(memory(data)), ev = t ? t.numbers(t.ifd(t.first).refs.get(0xc62a))[0] ?? 0 : 0
