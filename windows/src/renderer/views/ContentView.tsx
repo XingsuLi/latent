@@ -93,7 +93,7 @@ function CanvasBar() {
         </button>
         {path !== null && index !== undefined && <>
           <Name text={basename(path)} />
-          <small>{index + 1} / {items.value.length}</small>
+          <small class="count">{index + 1} / {items.value.length}</small>
           {opening.value && <Spinner label="正在解码，完成后即可编辑" />}
         </>}
         <span class="spacer" />
@@ -102,7 +102,7 @@ function CanvasBar() {
           onChange={e => { preview.value = e.currentTarget.value as PreviewMode }}>
           {previewModes.map(m => <option key={m} value={m}>预览：{previewTitles[m]}</option>)}
         </select>
-        <button class={`btn ${clipWarning.value ? 'accent' : ''}`} aria-pressed={clipWarning.value} disabled={off}
+        <button class={`btn warn ${clipWarning.value ? 'accent' : ''}`} aria-pressed={clipWarning.value} disabled={off}
           title="标出溢出的高光（红）和死黑（蓝）  J" onClick={() => { clipWarning.value = !clipWarning.value }}>
           <Icon name="warning" size={13} /><span class="warn-text">溢出警告</span></button>
         <ZoomPercent />

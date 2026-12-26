@@ -195,11 +195,13 @@ option { background: #2a2a2a; color: #eee; }
 
 /* ---------- 画布 ---------- */
 .canvas-bar { container-type: inline-size; }
-.canvas-bar > div { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px; background: var(--rail); font-size: 12px; white-space: nowrap; }
+.canvas-bar > div { overflow: hidden; display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px; background: var(--rail); font-size: 12px; white-space: nowrap; }
 .canvas-bar .name { color: var(--fg2); flex: 0 1 auto; overflow: hidden; }
 /* 窗口窄的时候依次省掉可有可无的内容 */
 @container (width < 760px) { .canvas-bar .tip { display: none; } }
 @container (width < 620px) { .canvas-bar .name, .canvas-bar .warn-text { display: none; } }
+@container (width < 500px) { .canvas-bar .count, .canvas-bar .warn { display: none; } }   /* 直方图下面还有一个溢出警告 */
+@container (width < 440px) { .canvas-bar select { display: none; } }                          /* 菜单里也能切换预览模式 */
 .canvas-bar .btn, .canvas-bar select, .canvas-bar small { flex: none; }
 .back { flex: 0 1 auto; min-width: 60px; display: flex; align-items: center; gap: 5px; max-width: 200px; height: 24px; padding: 0 9px 0 7px; border-radius: 6px; font-weight: 500; background: rgb(255 255 255 / .08); }
 .back span { overflow: hidden; text-overflow: ellipsis; }

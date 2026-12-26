@@ -1,5 +1,7 @@
 Latent 的 Windows 版：非破坏性照片编辑器，功能和界面与 macOS 版一致。需要 Windows 10 或 11（64 位）。
 
+> 这是第一个测试版。自动测试在 GitHub 的 Windows 机器上全部通过，渲染结果与 macOS 版逐像素对比过；但还没有用各家相机的真实 RAW 文件、也没有在各种显卡上广泛试过。遇到问题请到 Issues 反馈，附上相机型号和截图。
+
 **下载哪个**
 - `Latent-Setup-*.exe`：安装版，会创建快捷方式，并出现在图片的“打开方式”里。
 - `Latent-*-win-x64.zip`：免安装，解压后运行 `Latent.exe`。
