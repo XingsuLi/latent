@@ -3,13 +3,12 @@ import UniformTypeIdentifiers
 
 /// 整体布局：左边文件夹树｜中间图库网格或编辑画布｜右边工具面板 + 竖排工具栏
 struct ContentView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @AppStorage("sidebar.visible") private var showSidebar = true
 
     private var editing: Bool { !model.browsing && model.isOpen }
 
     var body: some View {
-        @Bindable var model = model
         HStack(spacing: 0) {
             if showSidebar {
                 LibrarySidebar().frame(width: 232)
@@ -38,16 +37,9 @@ struct ContentView: View {
         .background(Theme.bg)
         .navigationTitle(editing ? (model.currentURL?.lastPathComponent ?? "Latent") : "Latent")
         .toolbar { toolbar }
-        .toolbarBackground(Theme.panel, for: .windowToolbar)
-        .sheet(isPresented: $model.showExport) { ExportSheet().environment(model) }
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            for p in providers {
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { DispatchQueue.main.async { model.open(urls: [url]) } }
-                }
-            }
-            return true
-        }
+        .windowToolbarBackground(Theme.panel)
+        .sheet(isPresented: $model.showExport) { ExportSheet().environmentObject(model) }
+        .onFileDrop { model.open(urls: $0) }
     }
 
     private var hud: some View {
@@ -101,7 +93,7 @@ struct ContentView: View {
 // MARK: 右侧：参数面板 + 竖排工具栏
 
 struct RightSidebar: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         HStack(spacing: 0) {
@@ -133,7 +125,7 @@ struct RightSidebar: View {
 
 /// 最右侧的竖排图标栏：上面四个是会改变画布交互的工具，下面两个只切换面板内容
 struct ToolRail: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(spacing: 4) {
@@ -164,7 +156,7 @@ struct ToolRail: View {
 }
 
 struct EmptyState: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(spacing: 14) {
@@ -182,11 +174,12 @@ struct EmptyState: View {
 
 /// 画布上方的一条：左边是"返回图库"和当前文件，右边是预览模式、溢出警告、缩放
 struct CanvasBar: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var hoverBack = false
+    /// 小屏幕上放不下全部内容时，先省掉提示和按钮文字
+    private var narrow: Bool { model.viewSize.width < 720 }
 
     var body: some View {
-        @Bindable var model = model
         HStack(spacing: 10) {
             Button { model.toggleLibrary() } label: {
                 HStack(spacing: 4) {
@@ -206,7 +199,7 @@ struct CanvasBar: View {
             }
             Spacer(minLength: 12)
             Group {
-                if model.tool == .adjust {
+                if model.tool == .adjust, !narrow {
                     Text("按住照片看原图").font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize()
                 }
                 Picker("", selection: $model.preview) {
@@ -214,13 +207,15 @@ struct CanvasBar: View {
                 }
                 .pickerStyle(.menu).labelsHidden().fixedSize()
                 .help("预览模式：峰值对焦、伪色曝光、单通道等")
-                Toggle(isOn: $model.clipWarning) { Label("溢出警告", systemImage: "exclamationmark.triangle") }
+                Toggle(isOn: $model.clipWarning) {
+                    if narrow { Image(systemName: "exclamationmark.triangle") } else { Label("溢出警告", systemImage: "exclamationmark.triangle") }
+                }
                     .toggleStyle(.button).help("标出溢出的高光（红）和死黑（蓝）  J")
                 Text(model.source == nil ? "" : "\(model.zoomPercent)%").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: 40, alignment: .trailing)
-                Button("适应") { model.setZoom(percent: nil) }.help("⌘0")
-                Button("100%") { model.setZoom(percent: 100) }.help("⌘1，或双击画面")
-                Button("200%") { model.setZoom(percent: 200) }.help("⌘2")
+                Button("适应") { model.setZoom(percent: nil) }.fixedSize().help("⌘0")
+                Button("100%") { model.setZoom(percent: 100) }.fixedSize().help("⌘1，或双击画面")
+                Button("200%") { model.setZoom(percent: 200) }.fixedSize().help("⌘2")
             }
             .disabled(model.source == nil || model.tool == .crop)
         }

@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 自动化测试入口：Latent --open <路径> --script "tool crop; drag 0,0,0.2,0.2; ..."
         let a = CommandLine.arguments
         if !a.contains("--script") { NSApp.activate(ignoringOtherApps: true) }   // 跑测试脚本时不抢焦点
+        if Compat.system < 13 { styleLegacyWindow() }
         AppModel.shared.watchSystem()
         AppModel.shared.restoreLibrary()
         DispatchQueue.global(qos: .background).async { ThumbCache.prune() }
@@ -28,6 +29,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 delay += 0.35
             }
         }
+    }
+
+    /// macOS 12 的 SwiftUI 不能设置窗口的初始大小和标题栏底色，改用 AppKit 设
+    private func styleLegacyWindow() {
+        guard let w = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
+        DispatchQueue.main.async {      // SwiftUI 装上工具栏时会改回默认样式，等它装完再设
+            w.titlebarAppearsTransparent = true
+            w.titlebarSeparatorStyle = .none
+            w.backgroundColor = NSColor(white: 0.105, alpha: 1)
+        }
+        // 只在第一次启动时设，之后系统会记住用户调整的大小（记在 standard 里，标记也放在一起）
+        guard !UserDefaults.standard.bool(forKey: "window.sized"), let screen = w.screen?.visibleFrame else { return }
+        UserDefaults.standard.set(true, forKey: "window.sized")
+        w.setContentSize(NSSize(width: min(1440, screen.width), height: min(900, screen.height - 52)))
+        w.center()
     }
 
     private func exec(_ line: String) {
@@ -94,56 +110,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+@available(macOS 13, *)
 struct LatentApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    private let m = AppModel.shared
 
     var body: some Scene {
-        Window("Latent", id: "main") {
-            ContentView()
-                .environment(m)
-                .tint(Theme.accent)
-                .preferredColorScheme(.dark)
+        Window("Latent", id: "main") { RootView() }
+            .defaultSize(width: 1440, height: 900)
+            .commands { LatentCommands() }
+    }
+}
+
+/// macOS 12 没有单窗口的 Window 场景，用 WindowGroup 代替，并让外部打开的文件都交给已有的窗口
+struct LegacyLatentApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    init() { NSWindow.allowsAutomaticWindowTabbing = false }     // 标签页的"+"会开出第二个窗口
+
+    var body: some Scene {
+        WindowGroup("Latent") {
+            RootView().handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
-        .defaultSize(width: 1440, height: 900)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("打开…") { m.openPanel() }.keyboardShortcut("o")
-                Button("添加文件夹到图库…") { m.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("导出…") { if m.source != nil { m.showExport = true } }.keyboardShortcut("e")
+        .handlesExternalEvents(matching: [])
+        .commands { LatentCommands() }
+    }
+}
+
+struct RootView: View {
+    var body: some View {
+        ContentView()
+            .environmentObject(AppModel.shared)
+            .tint(Theme.accent)
+            .preferredColorScheme(.dark)
+    }
+}
+
+struct LatentCommands: Commands {
+    private let m = AppModel.shared
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("打开…") { m.openPanel() }.keyboardShortcut("o")
+            Button("添加文件夹到图库…") { m.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
+            Button("导出…") { if m.source != nil { m.showExport = true } }.keyboardShortcut("e")
+        }
+        CommandGroup(replacing: .undoRedo) {
+            Button("撤销") { m.undo() }.keyboardShortcut("z")
+            Button("重做") { m.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("复制调整") { m.copyEdits() }.keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("粘贴调整") { m.pasteEdits() }.keyboardShortcut("v", modifiers: [.command, .shift])
+            Button("全部重置") { m.resetAll() }.keyboardShortcut("r", modifiers: [.command, .shift])
+        }
+        CommandMenu("画面") {
+            Button("图库 / 编辑") { m.toggleLibrary() }.keyboardShortcut("l")
+            Divider()
+            Button("适应窗口") { m.setZoom(percent: nil) }.keyboardShortcut("0")
+            Button("100%") { m.setZoom(percent: 100) }.keyboardShortcut("1")
+            Button("200%") { m.setZoom(percent: 200) }.keyboardShortcut("2")
+            Button("放大") { m.zoom(by: 1.3, at: mid) }.keyboardShortcut("=")
+            Button("缩小") { m.zoom(by: 1 / 1.3, at: mid) }.keyboardShortcut("-")
+            Divider()
+            Button("溢出警告") { m.clipWarning.toggle() }.keyboardShortcut("j")
+            Menu("预览模式") {
+                ForEach(PreviewMode.allCases) { mode in Button(mode.title) { m.preview = mode } }
             }
-            CommandGroup(replacing: .undoRedo) {
-                Button("撤销") { m.undo() }.keyboardShortcut("z")
-                Button("重做") { m.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
-            }
-            CommandGroup(after: .pasteboard) {
-                Divider()
-                Button("复制调整") { m.copyEdits() }.keyboardShortcut("c", modifiers: [.command, .shift])
-                Button("粘贴调整") { m.pasteEdits() }.keyboardShortcut("v", modifiers: [.command, .shift])
-                Button("全部重置") { m.resetAll() }.keyboardShortcut("r", modifiers: [.command, .shift])
-            }
-            CommandMenu("画面") {
-                Button("图库 / 编辑") { m.toggleLibrary() }.keyboardShortcut("l")
-                Divider()
-                Button("适应窗口") { m.setZoom(percent: nil) }.keyboardShortcut("0")
-                Button("100%") { m.setZoom(percent: 100) }.keyboardShortcut("1")
-                Button("200%") { m.setZoom(percent: 200) }.keyboardShortcut("2")
-                Button("放大") { m.zoom(by: 1.3, at: mid) }.keyboardShortcut("=")
-                Button("缩小") { m.zoom(by: 1 / 1.3, at: mid) }.keyboardShortcut("-")
-                Divider()
-                Button("溢出警告") { m.clipWarning.toggle() }.keyboardShortcut("j")
-                Menu("预览模式") {
-                    ForEach(PreviewMode.allCases) { mode in Button(mode.title) { m.preview = mode } }
-                }
-                Divider()
-                Button("上一张") { m.selectNeighbor(-1) }.keyboardShortcut("[")
-                Button("下一张") { m.selectNeighbor(1) }.keyboardShortcut("]")
-            }
-            CommandMenu("工具") {
-                ForEach(Array(Tool.allCases.enumerated()), id: \.element) { i, t in
-                    Button(t.title) { m.tool = t }
-                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [.command, .option])
-                }
+            Divider()
+            Button("上一张") { m.selectNeighbor(-1) }.keyboardShortcut("[")
+            Button("下一张") { m.selectNeighbor(1) }.keyboardShortcut("]")
+        }
+        CommandMenu("工具") {
+            ForEach(Array(Tool.allCases.enumerated()), id: \.element) { i, t in
+                Button(t.title) { m.tool = t }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [.command, .option])
             }
         }
     }

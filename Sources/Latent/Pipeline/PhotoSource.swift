@@ -1,5 +1,6 @@
 import Foundation
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
@@ -167,17 +168,60 @@ final class PhotoSource {
         detectionLock.lock(); defer { detectionLock.unlock() }
         if subjectMask != nil { return true }
         guard let cg = thumbCG() else { return false }
-        let req = VNGenerateForegroundInstanceMaskRequest()
-        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         do {
-            try handler.perform([req])
-            guard let obs = req.results?.first else { return false }
-            let buf = try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
-            lock.withLock { storedSubjectMask = CIImage(cvPixelBuffer: buf, options: [.colorSpace: NSNull()]) }
+            let mask: CIImage?
+            if #available(macOS 14, *), Compat.system >= 14 { mask = try SubjectDetector.foreground(cg) }
+            else { mask = try SubjectDetector.personOrSalient(cg) }
+            guard let mask else { return false }
+            lock.withLock { storedSubjectMask = mask }
             return true
         } catch {
             NSLog("主体识别失败: \(error.localizedDescription)")
             return false
         }
+    }
+}
+
+private enum SubjectDetector {
+    private static func image(_ b: CVPixelBuffer) -> CIImage { CIImage(cvPixelBuffer: b, options: [.colorSpace: NSNull()]) }
+
+    @available(macOS 14, *)
+    static func foreground(_ cg: CGImage) throws -> CIImage? {
+        let req = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+        try handler.perform([req])
+        guard let obs = req.results?.first else { return nil }
+        return image(try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler))
+    }
+
+    /// macOS 12、13 没有通用的前景抠图模型。画面里有人就抠人像；没有人时用显著性热图找最抢眼的物体，再贴合到画面里的边缘上。
+    static func personOrSalient(_ cg: CGImage) throws -> CIImage? {
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+        // 人像模型在没有人的照片上也会输出一些碎片，所以先确认真的有人
+        let body = VNDetectHumanRectanglesRequest(), face = VNDetectFaceRectanglesRequest()
+        try handler.perform([body, face])
+        if body.results?.isEmpty == false || face.results?.isEmpty == false {
+            let person = VNGeneratePersonSegmentationRequest()
+            person.qualityLevel = .accurate
+            person.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            try handler.perform([person])
+            if let b = person.results?.first?.pixelBuffer { return image(b) }
+        }
+        let salient = VNGenerateObjectnessBasedSaliencyImageRequest()
+        try handler.perform([salient])
+        guard let heat = salient.results?.first, heat.salientObjects?.contains(where: { $0.confidence >= 0.5 }) == true else { return nil }
+
+        let guide = CIImage(cgImage: cg, options: [.colorSpace: NSNull()])
+        let gain = CIVector(x: 1 / 0.3, y: 0, z: 0, w: 0), bias = -0.25 / 0.3      // 热图边缘很软：0.25 以下算背景，0.55 以上算主体
+        let f = CIFilter.edgePreserveUpsample()
+        f.inputImage = guide
+        f.smallImage = image(heat.pixelBuffer).applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": gain, "inputGVector": gain, "inputBVector": gain, "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 0),
+        ]).applyingFilter("CIColorClamp")
+        f.spatialSigma = 3; f.lumaSigma = 0.12
+        // 先画成位图：蒙版在拖动滑块时每帧都要用，不能每次重算
+        guard let out = f.outputImage,
+              let flat = Renderer.shared.context.createCGImage(out, from: guide.extent, format: .RGBA8, colorSpace: nil) else { return nil }
+        return CIImage(cgImage: flat, options: [.colorSpace: NSNull()])
     }
 }

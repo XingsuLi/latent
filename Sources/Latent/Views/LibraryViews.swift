@@ -4,8 +4,7 @@ import AppKit
 // MARK: 左侧栏：文件夹树
 
 struct LibrarySidebar: View {
-    @Environment(AppModel.self) private var model
-    @State private var newName = ""
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,23 +36,12 @@ struct LibrarySidebar: View {
             }
         }
         .background(Theme.panel)
-        .alert("新建文件夹", isPresented: Binding(get: { model.newFolderParent != nil },
-                                                 set: { if !$0 { model.newFolderParent = nil } })) {
-            TextField("名称", text: $newName)
-            Button("创建") {
-                if let p = model.newFolderParent { model.createSubfolder(named: newName, in: p) }
-                newName = ""
-            }
-            Button("取消", role: .cancel) { newName = "" }
-        } message: {
-            Text("会在「\(model.newFolderParent?.lastPathComponent ?? "")」里新建一个子文件夹。")
-        }
     }
 }
 
 /// 树里的一行，展开时递归画出子文件夹。子文件夹只在这一行可见时才去读磁盘。
 struct FolderRow: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let url: URL
     let depth: Int
     @State private var dropTarget = false
@@ -87,11 +75,9 @@ struct FolderRow: View {
             .contentShape(Rectangle())
             .onTapGesture { model.openFolder(url) }
             .help(url.path)
-            .dropDestination(for: URL.self) { urls, _ in
-                model.move(urls, to: url); return true
-            } isTargeted: { dropTarget = $0 }
+            .onFileDrop(isTargeted: $dropTarget) { model.move($0, to: url) }
             .contextMenu {
-                Button("新建子文件夹…") { model.newFolderParent = url }
+                Button("新建子文件夹…") { model.newFolderPanel(in: url) }
                 Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 if depth == 0 {
                     Divider()
@@ -108,10 +94,9 @@ struct FolderRow: View {
 // MARK: 中间：当前文件夹的照片网格
 
 struct LibraryGrid: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
             if let f = model.currentFolder {
                 HStack(spacing: 6) {
@@ -172,7 +157,7 @@ struct LibraryGrid: View {
 
 /// 一个格子：方形的位置里按照片的真实比例完整显示，横图上下留白、竖图左右留白，不裁切
 struct PhotoCell: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let url: URL
     @State private var hover = false
 
@@ -207,14 +192,14 @@ struct PhotoCell: View {
         .onHover { hover = $0; model.hover(url, $0) }
         .onAppear { model.loadThumbnail(url); model.cellVisible(url, true) }
         .onDisappear { model.cellVisible(url, false) }
-        .draggable(url)
+        .onDrag { NSItemProvider(object: url as NSURL) }
         .contextMenu { PhotoMenu(url: url) }
     }
 }
 
 /// 网格和胶片条共用的右键菜单
 struct PhotoMenu: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let url: URL
 
     var body: some View {

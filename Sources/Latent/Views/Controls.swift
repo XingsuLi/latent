@@ -45,7 +45,7 @@ struct AdjSlider: View {
                         .focused($typing)
                         .onSubmit { commitDraft() }
                         .onExitCommand { draft = nil; AppModel.shared.focusCanvas() }
-                        .onChange(of: typing) { was, on in if was && !on { commitDraft() } }
+                        .onChange(of: typing) { on in if !on { commitDraft() } }
                         .onDisappear { commitDraft() }             // 没按回车就切走了，也算数
                 } else {
                     Text(text).font(.system(size: 11).monospacedDigit())
@@ -120,7 +120,7 @@ struct AdjSlider: View {
 
 /// 绑定到 EditParameters 某个字段的滑块，松手时自动记入历史
 struct PSlider: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let title: String
     let kp: WritableKeyPath<EditParameters, Double>
     var range: ClosedRange<Double> = -1...1

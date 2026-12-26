@@ -1,5 +1,4 @@
 import SwiftUI
-import Observation
 import AppKit
 import ImageIO
 
@@ -77,52 +76,51 @@ struct Pane {
     var original: Bool
 }
 
-@Observable
-final class AppModel {
+final class AppModel: ObservableObject {
     static let shared = AppModel()
+    let changes = ChangeTracker.make()
     /// 设了 LATENT_TEST 环境变量时改用一套独立的偏好设置和编辑记录，自动化测试不会碰到真实图库
     static let testing = ProcessInfo.processInfo.environment["LATENT_TEST"] != nil
     static let defaults: UserDefaults = testing ? (UserDefaults(suiteName: "local.latent.photoeditor.test") ?? .standard) : .standard
 
     // MARK: 图库（文件夹）
-    var roots: [URL] = AppModel.savedRoots() {
+    @Tracked var roots: [URL] = AppModel.savedRoots() {
         didSet { AppModel.defaults.set(roots.map(\.path), forKey: "library.roots") }
     }
-    var currentFolder: URL?
-    var expanded: Set<URL> = []
-    var libraryVersion = 0
-    var browsing = true
-    var sidePane = SidePane.tools
-    var thumbSize: Double = AppModel.savedThumbSize() {
+    @Tracked var currentFolder: URL? = nil
+    @Tracked var expanded: Set<URL> = []
+    @Tracked var libraryVersion = 0
+    @Tracked var browsing = true
+    @Tracked var sidePane = SidePane.tools
+    @Tracked var thumbSize: Double = AppModel.savedThumbSize() {
         didSet { AppModel.defaults.set(thumbSize, forKey: "library.thumbSize") }
     }
-    var newFolderParent: URL?
 
     // MARK: 当前文件夹里的照片
-    var items: [URL] = []
-    var thumbnails: [URL: NSImage] = [:]
-    var currentURL: URL?
+    @Tracked var items: [URL] = []
+    @Tracked var thumbnails: [URL: NSImage] = [:]
+    @Tracked var currentURL: URL? = nil
 
     // MARK: 当前照片
     /// 解码完成、可以编辑的照片。刚点开、RAW 还在后台解码时为 nil，此时 opening 为 true、画布先显示 placeholder。
-    var source: PhotoSource?
-    var opening = false
-    @ObservationIgnored var placeholder: CGImage? { didSet { redraw() } }
-    @ObservationIgnored var lastSource: PhotoSource?
+    @Tracked var source: PhotoSource? = nil
+    @Tracked var opening = false
+    var placeholder: CGImage? { didSet { redraw() } }
+    var lastSource: PhotoSource?
     var isOpen: Bool { source != nil || opening }
     /// 参数面板用来决定显示哪些控件：解码期间沿用上一张的，免得面板来回跳
     var panelSource: PhotoSource? { source ?? (opening ? lastSource : nil) }
-    var params = EditParameters() { didSet { activity.touch(); redraw(); if !deferScopes { scheduleScopes() } } }
+    @Tracked var params = EditParameters() { didSet { activity.touch(); redraw(); if !deferScopes { scheduleScopes() } } }
     /// 拖动裁剪框期间为 true：直方图等示波器先不算，松手后再算一次。
-    @ObservationIgnored var deferScopes = false {
+    var deferScopes = false {
         didSet { if oldValue && !deferScopes { scheduleScopes() } }
     }
-    var history: [HistoryEntry] = []
-    var historyIndex = 0
-    @ObservationIgnored private var historyDirty = false
+    @Tracked var history: [HistoryEntry] = []
+    @Tracked var historyIndex = 0
+    private var historyDirty = false
 
     // MARK: 视图状态
-    var tool = Tool.adjust {
+    @Tracked var tool = Tool.adjust {
         didSet {
             cropFree = false
             if (tool == .crop) != (oldValue == .crop) { zoom = nil; center = CGPoint(x: 0.5, y: 0.5) }
@@ -130,68 +128,68 @@ final class AppModel {
             redraw()
         }
     }
-    var showOriginal = false { didSet { redraw() } }   // 按住照片（或按住 \ 键）时为 true
-    var preview = PreviewMode.normal { didSet { redraw() } }
-    var clipWarning = false { didSet { redraw() } }
-    var zoom: CGFloat? = nil { didSet { redraw() } }
-    var center = CGPoint(x: 0.5, y: 0.5) { didSet { redraw() } }
-    var viewSize = CGSize(width: 900, height: 600)
-    var backingScale: CGFloat = 2
-    var cursor: CGPoint?
+    @Tracked var showOriginal = false { didSet { redraw() } }   // 按住照片（或按住 \ 键）时为 true
+    @Tracked var preview = PreviewMode.normal { didSet { redraw() } }
+    @Tracked var clipWarning = false { didSet { redraw() } }
+    @Tracked var zoom: CGFloat? = nil { didSet { redraw() } }
+    @Tracked var center = CGPoint(x: 0.5, y: 0.5) { didSet { redraw() } }
+    @Tracked var viewSize = CGSize(width: 900, height: 600)
+    @Tracked var backingScale: CGFloat = 2
+    let cursor = CursorPosition()
 
     // MARK: 工具状态
     /// 用户这次裁剪时点了"自由"。换照片或离开裁剪工具后恢复默认（锁定原始比例）
-    var cropFree = false
-    var selectedMask: UUID? { didSet { redraw() } }
-    var showMaskOverlay = true { didSet { redraw() } }
-    var brushSize = 0.05
-    var brushFeather = 0.6
-    var brushFlow = 0.6
-    var brushErase = false
-    var spotRadius = 0.015
-    var spotHeal = true
-    var selectedSpot: UUID?
-    var subjectBusy = false
+    @Tracked var cropFree = false
+    @Tracked var selectedMask: UUID? = nil { didSet { redraw() } }
+    @Tracked var showMaskOverlay = true { didSet { redraw() } }
+    @Tracked var brushSize = 0.05
+    @Tracked var brushFeather = 0.6
+    @Tracked var brushFlow = 0.6
+    @Tracked var brushErase = false
+    @Tracked var spotRadius = 0.015
+    @Tracked var spotHeal = true
+    @Tracked var selectedSpot: UUID? = nil
+    @Tracked var subjectBusy = false
 
     // MARK: 面板数据
-    var scopes: ScopeData?
-    var clipboard: EditParameters?
-    var status: String?
-    var showExport = false
-    var exportProgress: Double?
+    @Tracked var scopes: ScopeData? = nil
+    @Tracked var clipboard: EditParameters? = nil
+    @Tracked var status: String? = nil
+    @Tracked var showExport = false
+    @Tracked var exportProgress: Double? = nil
 
-    @ObservationIgnored weak var canvas: NSView?
-    @ObservationIgnored private var scopeBusy = false
-    @ObservationIgnored private var scopePending = false
-    @ObservationIgnored var docToken = 0
-    @ObservationIgnored var kidsCache: [URL: [URL]] = [:]
-    @ObservationIgnored var countCache: [URL: Int] = [:]
-    @ObservationIgnored var thumbPending: Set<URL> = []
-    @ObservationIgnored let thumbWaiting = LatestFirst<URL>()
-    @ObservationIgnored var thumbDirty = false
+    weak var canvas: NSView?
+    private var scopeBusy = false
+    private var scopePending = false
+    var docToken = 0
+    var kidsCache: [URL: [URL]] = [:]
+    var countCache: [URL: Int] = [:]
+    var thumbPending: Set<URL> = []
+    let thumbWaiting = LatestFirst<URL>()
+    var thumbDirty = false
     /// 用户正等着看，优先级和打开照片一样：.utility 会被系统限制读盘速度，在 SD 卡上会被大文件挤得几乎不动
-    @ObservationIgnored let thumbQueue: OperationQueue = {
+    let thumbQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .userInitiated; return q
     }()
-    @ObservationIgnored let renderQueue: OperationQueue = {
+    let renderQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.qualityOfService = .utility; return q
     }()
 
     /// 打开照片用。上一张若正停在无法中断的解码里，不会挡住下一张的预览
-    @ObservationIgnored let openQueue: OperationQueue = {
+    let openQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .userInitiated; return q
     }()
-    @ObservationIgnored let prefetchQueue: OperationQueue = {
+    let prefetchQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.qualityOfService = .utility; return q
     }()
-    @ObservationIgnored let ready = ReadyPhotos()
-    @ObservationIgnored let activity = Activity()
-    @ObservationIgnored var snapshot: Snapshot?
-    @ObservationIgnored var visibleCells: Set<URL> = []
-    @ObservationIgnored var hovered: URL?
-    @ObservationIgnored var movingForward = true
-    @ObservationIgnored var preloadWork: DispatchWorkItem?
-    @ObservationIgnored var memoryWatch: DispatchSourceMemoryPressure?
+    let ready = ReadyPhotos()
+    let activity = Activity()
+    var snapshot: Snapshot?
+    var visibleCells: Set<URL> = []
+    var hovered: URL?
+    var movingForward = true
+    var preloadWork: DispatchWorkItem?
+    var memoryWatch: DispatchSourceMemoryPressure?
 
     static let debug = ProcessInfo.processInfo.environment["LATENT_DEBUG"] != nil
 

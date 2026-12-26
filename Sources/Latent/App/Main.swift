@@ -10,7 +10,7 @@ enum Main {
         if let i = a.firstIndex(of: "--render"), a.count > i + 3 {
             exit(Headless.run(input: a[i + 1], output: a[i + 2], test: a[i + 3]))
         }
-        LatentApp.main()
+        if #available(macOS 13, *), Compat.system >= 13 { LatentApp.main() } else { LegacyLatentApp.main() }
     }
 }
 

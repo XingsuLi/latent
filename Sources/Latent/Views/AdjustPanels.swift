@@ -3,7 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct AdjustPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         ScrollView {
@@ -27,7 +27,7 @@ struct AdjustPanel: View {
 // MARK: 光线
 
 struct LightSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("光线", modified: model.params.light != LightParams(), onReset: {
             model.params.light = LightParams(); model.commit("重置光线")
@@ -46,7 +46,7 @@ struct LightSection: View {
 // MARK: 色彩
 
 struct ColorSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("色彩", modified: model.params.color != ColorParams(), onReset: {
             model.params.color = ColorParams(); model.commit("重置色彩")
@@ -65,7 +65,7 @@ struct ColorSection: View {
 // MARK: 曲线
 
 struct CurvesSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("曲线", modified: model.params.curves != CurveSet(), onReset: {
             model.params.curves = CurveSet(); model.commit("重置曲线")
@@ -77,7 +77,7 @@ struct CurvesSection: View {
 }
 
 struct CurveEditor: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var channel = 0
     @State private var dragIndex: Int?
 
@@ -178,7 +178,7 @@ struct CurveEditor: View {
 // MARK: HSL
 
 struct HSLSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @State private var mode = 1
 
     var body: some View {
@@ -215,9 +215,8 @@ struct HSLSection: View {
 // MARK: 色彩分级
 
 struct GradingSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
-        @Bindable var model = model
         PanelSection("色彩分级", modified: model.params.grading != GradingParams(), onReset: {
             model.params.grading = GradingParams(); model.commit("重置色彩分级")
         }) {
@@ -277,9 +276,8 @@ struct WheelControl: View {
 // MARK: 黑白
 
 struct BWSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
-        @Bindable var model = model
         PanelSection("黑白", modified: model.params.bw != BWParams(), onReset: {
             model.params.bw = BWParams(); model.commit("重置黑白")
         }) {
@@ -301,7 +299,7 @@ struct BWSection: View {
 // MARK: 细节
 
 struct DetailSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("细节", modified: model.params.detail != DetailParams(), onReset: {
             model.params.detail = DetailParams(); model.commit("重置细节")
@@ -320,7 +318,7 @@ struct DetailSection: View {
 // MARK: 效果
 
 struct EffectsSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("效果", modified: model.params.effects != EffectParams(), onReset: {
             model.params.effects = EffectParams(); model.commit("重置效果")
@@ -342,7 +340,7 @@ struct EffectsSection: View {
 // MARK: 镜头
 
 struct OpticsSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("镜头校正", modified: model.params.optics != OpticsParams(), onReset: {
             model.params.optics = OpticsParams(); model.commit("重置镜头校正")
@@ -358,7 +356,7 @@ struct OpticsSection: View {
 // MARK: RAW
 
 struct RawSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         let sup = model.panelSource?.rawSupport ?? RawSupport()
         let def = model.panelSource?.defaultParams.raw ?? RawParams()
@@ -390,7 +388,7 @@ struct RawSection: View {
 // MARK: LUT
 
 struct LUTSection: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     var body: some View {
         PanelSection("LUT", modified: model.params.lut != LUTParams(), onReset: {
             model.params.lut = LUTParams(); model.commit("移除 LUT")
@@ -419,11 +417,10 @@ struct LUTSection: View {
 // MARK: 示波器
 
 struct ScopesView: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @AppStorage("scope.waveform") private var waveform = false
 
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.4))

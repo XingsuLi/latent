@@ -15,7 +15,7 @@ struct PaneHeader: View {
 }
 
 struct HistoryPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,7 +44,7 @@ struct HistoryPanel: View {
                 }
                 .padding(8)
             }
-            .onChange(of: model.history.count) { _, _ in
+            .onChange(of: model.history.count) { _ in
                 if let last = model.history.last { proxy.scrollTo(last.id, anchor: .bottom) }
             }
         }
@@ -53,7 +53,7 @@ struct HistoryPanel: View {
 }
 
 struct InfoPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -110,7 +110,7 @@ struct InfoPanel: View {
 // MARK: 底部胶片条
 
 struct Filmstrip: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     private let h: CGFloat = 54
 
     var body: some View {
@@ -141,10 +141,10 @@ struct Filmstrip: View {
                 }
                 .padding(.horizontal, 10)
             }
-            .onChange(of: model.currentURL) { _, u in
+            .onChange(of: model.currentURL) { u in
                 if let u { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(u, anchor: .center) } }
             }
-            .onChange(of: model.browsing) { _, b in
+            .onChange(of: model.browsing) { b in
                 if !b, let u = model.currentURL { proxy.scrollTo(u, anchor: .center) }
             }
         }
@@ -156,7 +156,7 @@ struct Filmstrip: View {
 // MARK: 导出
 
 struct ExportSheet: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var s = ExportSettings()
     @State private var estimate: Int?
@@ -172,27 +172,28 @@ struct ExportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("导出").font(.title3.weight(.semibold))
-            Form {
-                Picker("格式", selection: $s.format) { ForEach(ExportFormat.allCases) { Text($0.title).tag($0) } }
-                if s.format.supports16Bit { Toggle("16 位色深", isOn: $s.sixteenBit) }
-                Picker("色彩空间", selection: $s.colorSpace) { ForEach(ExportColorSpace.allCases) { Text($0.title).tag($0) } }
-                HStack {
-                    Slider(value: $s.scale, in: 0.1...1, step: 0.05) { Text("尺寸") }
+            VStack(alignment: .leading, spacing: 10) {
+                row("格式") {
+                    Picker("格式", selection: $s.format) { ForEach(ExportFormat.allCases) { Text($0.title).tag($0) } }.labelsHidden()
+                }
+                if s.format.supports16Bit { row("") { Toggle("16 位色深", isOn: $s.sixteenBit) } }
+                row("色彩空间") {
+                    Picker("色彩空间", selection: $s.colorSpace) { ForEach(ExportColorSpace.allCases) { Text($0.title).tag($0) } }.labelsHidden()
+                }
+                row("尺寸") {
+                    Slider(value: $s.scale, in: 0.1...1, step: 0.05) { Text("尺寸") }.labelsHidden()
                     Text("\(Int((s.scale * 100).rounded()))%").monospacedDigit().frame(width: 38, alignment: .trailing)
                 }
-                LabeledContent("") {
-                    HStack(spacing: 6) {
-                        ForEach([1.0, 0.75, 0.5, 0.25], id: \.self) { v in
-                            Button("\(Int(v * 100))%") { s.scale = v }
-                                .controlSize(.small).tint(abs(s.scale - v) < 0.001 ? Theme.accent : nil)
-                        }
+                row("") {
+                    ForEach([1.0, 0.75, 0.5, 0.25], id: \.self) { v in
+                        Button("\(Int(v * 100))%") { s.scale = v }
+                            .controlSize(.small).tint(abs(s.scale - v) < 0.001 ? Theme.accent : nil)
                     }
-                    .padding(.bottom, 6)
                 }
-                Toggle("保留拍摄信息（EXIF / GPS）", isOn: $s.keepMetadata)
-                TextField("批量导出的文件名后缀", text: $s.suffix)
+                .padding(.bottom, 6)
+                row("") { Toggle("保留拍摄信息（EXIF / GPS）", isOn: $s.keepMetadata) }
+                row("批量导出后缀") { TextField("批量导出后缀", text: $s.suffix).labelsHidden().textFieldStyle(.roundedBorder) }
             }
-            .formStyle(.columns)
             if let g = model.geo {
                 let w = Int((Double(g.outputSize.width) * s.scale).rounded()), h = Int((Double(g.outputSize.height) * s.scale).rounded())
                 VStack(alignment: .leading, spacing: 4) {
@@ -232,6 +233,15 @@ struct ExportSheet: View {
             let p = model.params, cfg = s
             let n = await Task.detached(priority: .userInitiated) { (try? Exporter.encode(src, p, cfg))?.count }.value
             if !Task.isCancelled { estimate = n; estimateFailed = n == nil }
+        }
+    }
+
+    /// 左边一列右对齐的标签，右边是控件。控件自己的标题隐藏起来，但仍要写上，旁白靠它朗读
+    private func row<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: 6) {
+            Text(label).frame(width: 84, alignment: .trailing)
+            content()
+            Spacer(minLength: 0)
         }
     }
 

@@ -20,12 +20,22 @@
 - **图库**：添加文件夹即可浏览，不导入、不复制；原图永远不动，调整单独存放
 - **导出**：JPEG / PNG / TIFF / HEIC，支持批量
 
+## 系统要求
+
+macOS 12 或更新版本，Apple 芯片和 Intel 都可以。macOS 12 和 13 没有新系统的通用抠图模型，主体识别改用人像分割和显著性检测，物体边缘会粗一些，也更容易提示“没有识别到”。
+
 ## 构建
 
-需要 macOS 14+ 和 Xcode。
+需要 Xcode 15 或更新版本。构建出的应用同时包含 ARM 和 Intel 两种版本，可以直接拷到别的 Mac 上用。
 
 ```bash
 ./build.sh
+```
+
+如果提示缺少 Metal Toolchain（Xcode 26 起需要单独安装），先运行：
+
+```bash
+xcodebuild -downloadComponent MetalToolchain
 ```
 
 ```bash

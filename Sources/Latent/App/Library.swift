@@ -179,6 +179,19 @@ extension AppModel {
         currentFolder = nil; items = []
     }
 
+    /// SwiftUI 的弹窗到 macOS 13 才能放输入框，这里用 AppKit 的
+    func newFolderPanel(in parent: URL) {
+        let a = NSAlert()
+        a.messageText = "新建文件夹"
+        a.informativeText = "会在「\(parent.lastPathComponent)」里新建一个子文件夹。"
+        a.addButton(withTitle: "创建"); a.addButton(withTitle: "取消")
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
+        name.placeholderString = "名称"
+        a.accessoryView = name
+        a.window.initialFirstResponder = name
+        if a.runModal() == .alertFirstButtonReturn { createSubfolder(named: name.stringValue, in: parent) }
+    }
+
     func createSubfolder(named name: String, in parent: URL) {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
         guard !n.isEmpty else { return }

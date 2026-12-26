@@ -3,12 +3,13 @@ import SwiftUI
 /// 画在画布上方的矢量覆盖层：裁剪框、蒙版手柄、画笔光标、污点圆圈、"原图"提示。
 /// 它不接收鼠标事件——所有交互都由下面的 CanvasNSView 统一处理。
 struct CanvasOverlay: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject private var cursor = AppModel.shared.cursor
 
     var body: some View {
         // 显式读取这些状态，让 SwiftUI 知道它们变化时要重画覆盖层
         let _ = (model.params.geometry, model.params.masks, model.params.spots, model.tool, model.zoom, model.center,
-                 model.viewSize, model.selectedMask, model.selectedSpot, model.cursor,
+                 model.viewSize, model.selectedMask, model.selectedSpot, cursor.point,
                  model.brushSize, model.brushFeather, model.spotRadius, model.showOriginal, model.source != nil)
         Canvas { ctx, size in draw(&ctx, size) }
             .allowsHitTesting(false)
@@ -117,7 +118,7 @@ struct CanvasOverlay: View {
             let hs = model.maskHandles(m).map(map.sourceToView)
             if hs.count == 3 { handle(&ctx, hs[0]); handle(&ctx, hs[1], filled: false); handle(&ctx, hs[2], filled: false) }
         case .brush:
-            guard let c = model.cursor else { return }
+            guard let c = cursor.point else { return }
             let r = max(map.viewLength(model.brushSize), 2)
             outline(&ctx, Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
                     color: model.brushErase ? .red : .white)
@@ -125,7 +126,7 @@ struct CanvasOverlay: View {
             ctx.stroke(Path(ellipseIn: CGRect(x: c.x - ri, y: c.y - ri, width: 2 * ri, height: 2 * ri)),
                        with: .color(.white.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         case .color:
-            guard let c = model.cursor else { return }
+            guard let c = cursor.point else { return }
             var p = Path()
             p.move(to: CGPoint(x: c.x - 9, y: c.y)); p.addLine(to: CGPoint(x: c.x + 9, y: c.y))
             p.move(to: CGPoint(x: c.x, y: c.y - 9)); p.addLine(to: CGPoint(x: c.x, y: c.y + 9))
@@ -149,7 +150,7 @@ struct CanvasOverlay: View {
                 outline(&ctx, Path(ellipseIn: CGRect(x: q.x - r, y: q.y - r, width: 2 * r, height: 2 * r)), dash: [4, 3], color: color)
             }
         }
-        if let c = model.cursor {
+        if let c = cursor.point {
             let r = max(map.viewLength(model.spotRadius), 3)
             ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
                        with: .color(.white.opacity(0.7)), lineWidth: 1)

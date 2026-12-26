@@ -3,8 +3,12 @@ import SwiftUI
 // MARK: 裁剪
 
 struct CropPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
+    private static let swapSymbol: String = {
+        if #available(macOS 14, *), Compat.system >= 14 { return "rectangle.portrait.rotate" }
+        return "arrow.triangle.swap"
+    }()
     private static let ratios: [(String, Double?)] = [
         ("自由", nil), ("原始", -1), ("1:1", 1), ("5:4", 1.25), ("4:3", 4.0 / 3), ("3:2", 1.5),
         ("16:10", 1.6), ("16:9", 16.0 / 9), ("2:1", 2), ("21:9", 21.0 / 9),
@@ -21,7 +25,7 @@ struct CropPanel: View {
                                 .tint(isCurrent(item.1) ? Theme.accent : nil)
                         }
                     }
-                    Button { swapOrientation() } label: { Label("横竖互换", systemImage: "rectangle.portrait.rotate") }
+                    Button { swapOrientation() } label: { Label("横竖互换", systemImage: Self.swapSymbol) }
                         .controlSize(.small).disabled(model.cropAspect == nil)
                 }
                 PanelSection("旋转与翻转") {
@@ -117,7 +121,7 @@ struct CropPanel: View {
 // MARK: 蒙版
 
 struct MSlider: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
     let title: String
     let kp: WritableKeyPath<Mask, Double>
     var range: ClosedRange<Double> = -1...1
@@ -143,10 +147,9 @@ struct MSlider: View {
 }
 
 struct MaskPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        @Bindable var model = model
         ScrollView {
             VStack(spacing: 0) {
                 PanelSection("蒙版列表") {
@@ -210,7 +213,6 @@ struct MaskPanel: View {
 
     @ViewBuilder
     private func shapeControls(_ m: Mask) -> some View {
-        @Bindable var model = model
         switch m.kind {
         case .linear:
             Hint("拖动画面上的两个圆点：实心点处效果最强，空心点处渐变为零。")
@@ -262,12 +264,11 @@ struct MaskPanel: View {
 // MARK: 修复
 
 struct HealPanel: View {
-    @Environment(AppModel.self) private var model
+    @EnvironmentObject private var model: AppModel
 
     private var index: Int? { model.selectedSpot.flatMap { id in model.params.spots.firstIndex { $0.id == id } } }
 
     var body: some View {
-        @Bindable var model = model
         ScrollView {
             VStack(spacing: 0) {
                 PanelSection("新污点") {

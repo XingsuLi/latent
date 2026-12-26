@@ -11,7 +11,7 @@ struct CanvasView: NSViewRepresentable {
         model.canvas = v
         return v
     }
-    func updateNSView(_ v: CanvasNSView, context: Context) { v.needsDisplay = true }
+    func updateNSView(_ v: CanvasNSView, context: Context) {}      // 重绘由 AppModel.redraw() 触发，不跟着视图求值走
 }
 
 enum CropHandle { case move, tl, tr, br, bl, top, right, bottom, left }
@@ -143,8 +143,8 @@ final class CanvasNSView: NSView {
 
     private func near(_ a: CGPoint, _ b: CGPoint, _ d: CGFloat = 11) -> Bool { hypot(a.x - b.x, a.y - b.y) <= d }
 
-    override func mouseMoved(with e: NSEvent) { model.cursor = loc(e) }
-    override func mouseExited(with e: NSEvent) { model.cursor = nil }
+    override func mouseMoved(with e: NSEvent) { model.cursor.point = loc(e) }
+    override func mouseExited(with e: NSEvent) { model.cursor.point = nil }
 
     override func scrollWheel(with e: NSEvent) {
         guard model.source != nil else { return }
@@ -164,7 +164,7 @@ final class CanvasNSView: NSView {
         window?.makeFirstResponder(self)
         guard model.source != nil else { return }
         let pt = loc(e)
-        model.cursor = pt
+        model.cursor.point = pt
         if e.clickCount == 2, model.tool == .adjust {
             if model.zoom == nil { model.zoomTo(percent: 100, at: pt) } else { model.setZoom(percent: nil) }
             return
@@ -255,7 +255,7 @@ final class CanvasNSView: NSView {
 
     override func mouseDragged(with e: NSEvent) {
         let pt = loc(e)
-        model.cursor = pt
+        model.cursor.point = pt
         switch drag {
         case .none: break
         case .pan(let last):
