@@ -1,8 +1,8 @@
 # Latent
 
-原生 macOS 照片编辑器：非破坏性编辑，GPU 实时渲染，直接浏览磁盘上的文件夹。支持 JPEG、PNG、TIFF、HEIC 和相机 RAW。
+照片编辑器，有 macOS 和 Windows 两个版本：非破坏性编辑，GPU 实时渲染，直接浏览磁盘上的文件夹。支持 JPEG、PNG、TIFF、HEIC 和相机 RAW。
 
-*A native macOS photo editor — non-destructive, GPU-rendered with Core Image + Metal, built around plain folders on disk.*
+*A photo editor for macOS and Windows — non-destructive, GPU-rendered (Core Image + Metal / WebGL2), built around plain folders on disk.*
 
 > **Latent（潜影）**：胶片曝光之后、显影之前那张看不见的影像。
 
@@ -18,13 +18,15 @@
 - **修复**：污点仿制与修复
 - **预览**：按住照片看原图、溢出警告、伪色、峰值对焦、直方图、波形图
 - **图库**：添加文件夹即可浏览，不导入、不复制；原图永远不动，调整单独存放
-- **导出**：JPEG / PNG / TIFF / HEIC，支持批量
+- **导出**：JPEG / PNG / TIFF / HEIC（Windows 版为 AVIF），支持批量
 
 ## 系统要求
 
-macOS 12 或更新版本，Apple 芯片和 Intel 都可以。macOS 12 和 13 没有新系统的通用抠图模型，主体识别改用人像分割和显著性检测，物体边缘会粗一些，也更容易提示“没有识别到”。
+**Windows**：Windows 10 或 11（64 位）。到 [Releases](https://github.com/XingsuLi/latent/releases) 下载安装包，说明见 [windows/README.md](windows/README.md)。
 
-## 构建
+**macOS**：macOS 12 或更新版本，Apple 芯片和 Intel 都可以。macOS 12 和 13 没有新系统的通用抠图模型，主体识别改用人像分割和显著性检测，物体边缘会粗一些，也更容易提示“没有识别到”。
+
+## 构建 macOS 版
 
 需要 Xcode 15 或更新版本。构建出的应用同时包含 ARM 和 Intel 两种版本，可以直接拷到别的 Mac 上用。
 
@@ -52,6 +54,8 @@ open build/Latent.app
 | 按住照片 | 查看原图 |
 | `⌘E` | 导出 |
 | `⇧⌘C` / `⇧⌘V` | 复制 / 粘贴调整 |
+
+Windows 上把 `⌘` 换成 `Ctrl`。
 
 ## 许可
 
